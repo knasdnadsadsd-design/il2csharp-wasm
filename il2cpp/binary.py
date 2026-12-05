@@ -247,6 +247,12 @@ def load_binary(path: str) -> Optional[Binary]:
         e.load_symbols()
         e.apply_relocations()
         return e
+    if d[:4] == b'\x00asm' or d[:2] == b'\x1f\x8b':
+        from il2cpp.wasm import WasmModule
+        try:
+            return WasmModule.from_bytes(d)
+        except (ValueError, OSError):
+            return None
     return None
 
 

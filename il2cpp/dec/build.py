@@ -1,21 +1,10 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import Block, _objop_fold
 from il2cpp.lifter import Lifter
-from il2cpp.metadata import MethodDef, TypeDef, source_params
+from il2cpp.metadata import MethodDef, TypeDef
 from il2cpp.stmt_text import _cond_dewrap
 from il2cpp.text import imm_of, reg_name
 from il2cpp.initguard import metadata_init_guards
-from il2cpp.byref_zero import entry_ref_zeros
-from il2cpp.byref_fields import ref_field_copies
-from il2cpp.frame_args import entry_reference_loads
-from il2cpp.this_home import saved_this_reloads
-from il2cpp.captured_home import captured_receiver
-from il2cpp.list_append import fold_terminal_appends
-from il2cpp.dictionary_ctor import dictionary_constructor_body
-from il2cpp.async_start import async_task_start, async_void_start
-from il2cpp.cleanup_box import fold_boxed_cleanup
-from il2cpp.parent_lookup import fold_lookup_list_tail
-from il2cpp.iterator_ctor import fold_iterator_creation
 from il2cpp.names import safe_ident
 from il2cpp.expr import unwrap_accessor_markers
 import collections
@@ -304,22 +293,6 @@ class _BuildMixin:
         insns, skip = self._decode(m)
         if not insns:
             return ['/* no code */']
-        from il2cpp.signed_division import signed_div_leaf
-        divided=signed_div_leaf(L,m,td,insns,self.eh)
-        if divided is not None:return divided
-        from il2cpp.packed_projection import packed_projection
-        projected=packed_projection(L,m,td,insns,self.eh)
-        if projected is not None:return projected
-        from il2cpp.byval_forward import byval_forward
-        forwarded=byval_forward(L,m,td,insns,self.eh)
-        if forwarded is not None:return forwarded
-        L._entry_ref_zeros = entry_ref_zeros(L, m, insns, (self.eh or {}).get('pads') or ())
-        L._entry_reference_loads = entry_reference_loads(L, m, insns, skip, (self.eh or {}).get('pads') or ())
-        L._this_reloads = saved_this_reloads(L.il, m, td, insns, self.eh)
-        self._captured_receiver = captured_receiver(L, m, td, insns, self.eh)
-        self._checked_selects = {}
-        L._ref_field_copies = ref_field_copies(L, m, insns, (self.eh or {}).get('pads') or (),
-                                              cast_sites=self._checked_selects)
         L._sqrt_low_sites = self._sqrt_low_lane_sites(
             insns, getattr(L, 'rt_sqrt', None))
         L._xor_twin_loads = self._xor_twin_load_sites(insns, getattr(L, 'bin', None))
@@ -357,37 +330,9 @@ class _BuildMixin:
                                       skip=skip if isinstance(skip, set) else None)
             except Exception:
                 pass
-        from il2cpp.double_property import reacquired_after_store
-        update=reacquired_after_store(L,m,td,insns,self.eh)
-        if update is not None:return update
-        from il2cpp.logged_selection import logged_selection
-        selection=logged_selection(L,m,td,insns,self.eh)
-        if selection is not None:return selection
-        from il2cpp.singleton_factory import singleton_factory
-        singleton=singleton_factory(L,m,td,insns,self.eh)
-        if singleton is not None:return singleton
-        from il2cpp.closed_factory import closed_factory
-        factory=closed_factory(L,m,td,blocks,insns,self._pad_bids)
-        if factory is not None:return factory
         self._prune_nonreturning(blocks)
         L._array_allocation_loop_guard = self._allocation_needs_loop_guard(blocks)
         self._analyze(m, td, blocks, bmap)
-        from il2cpp.virtual_forward import virtual_forward
-        wrapper=virtual_forward(L,m,td,blocks,insns,self._pad_bids)
-        if wrapper is not None:return wrapper
-        from il2cpp.affine_return import affine_return
-        scaled=affine_return(L,m,td,insns,self.eh)
-        if scaled is not None:return scaled
-        kickoff = async_void_start(L,m,td,insns,self.eh) or async_task_start(L,m,td,insns,self.eh)
-        if kickoff is not None: return kickoff
-        dictionary = dictionary_constructor_body(L,m,td,insns,self.eh)
-        if dictionary is not None: return dictionary
-        fold_boxed_cleanup(L,m,blocks,self._pad_bids)
-        fold_lookup_list_tail(L,blocks)
-        fold_terminal_appends(L,m,td,blocks,self._pad_bids)
-        from il2cpp.reference_append import fold_reference_append
-        fold_reference_append(self,m,td,blocks,self._pad_bids)
-        fold_iterator_creation(L,td,blocks,self._pad_bids)
         # type inference: hints gathered during pass 2 feed the renaming pass
         for k, v in getattr(self.L, '_type_hints', {}).items():
             self._var_types.setdefault(k, v)
@@ -397,7 +342,7 @@ class _BuildMixin:
         lines = drop_empty_init_guards(lines)
         lines = drop_gc_cardmarks(lines)
         try:
-            params = {safe_ident(p.name) for p in source_params(self.L.meta, m)}
+            params = {safe_ident(p.name) for p in self.L.meta.method_params(m)}
         except Exception:
             params = set()
         params.update(('this', 'value'))

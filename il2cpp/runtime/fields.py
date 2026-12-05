@@ -10,11 +10,6 @@ def _storage_name(il, fi):
     name = source_field_name(il, fi)
     raw = il.meta.fields[fi].name
     if name != raw and raw.startswith('<') and raw.endswith('>k__BackingField'):
-        # A non-ASCII inner name is already escaped (and still carries the
-        # marker), so wrapping it again would produce
-        # `<<_u..>k__BackingField>k__BackingField`, which no later fold sees.
-        if name.startswith('<') and name.endswith('>k__BackingField'):
-            return name
         return '<' + name + '>k__BackingField'
     return name
 from il2cpp.runtime.meta import meta_lit_repr
@@ -54,13 +49,13 @@ class _FieldsMixin:
                         r['text'] = meta_lit_repr(self.meta.string_literal(idx))
                 elif kind == 6:  # MethodRef
                     r['text'] = self.generic_method_name(idx)
-        elif q is None and slot_va not in getattr(self,'_icall_conflicts',()):
+        elif q is None:
             # BSS cell filled at runtime by the il2cpp startup (see
             # scan_runtime_class_cache): the cell caches a well-known
             # Il2CppClass looked up by name
             m = getattr(self, 'bss_usage_map', None)
             r = m.get(slot_va) if m else None
-            if r is None or r.get('icall'):
+            if r is None:
                 ic = getattr(self, 'icall_cells', None)
                 sig = ic.get(slot_va) if ic else None
                 if sig:
@@ -111,30 +106,19 @@ class _FieldsMixin:
                     data[p + 15:p + 19], 'little', signed=True)
                 raw_hits.append((sig_va, call_tgt, cell))
                 cnt[call_tgt] += 1
-        best = cnt.most_common(2)
-        helper = best[0][0] if best and (len(best)==1 or best[0][1]>best[1][1]) else None
-        cells = {}; conflicts = set(); other_writers = set()
+        if not raw_hits:
+            self.icall_cells = {}
+            return
+        helper = cnt.most_common(1)[0][0]
+        self.rt_icall_resolve = helper
+        cells = {}
         for sig_va, tgt, cell in raw_hits:
             if tgt != helper:
-                other_writers.add(cell)
                 continue
             s = b.cstr(sig_va, 512)
-            if (not s or '::' not in s or len(s) < 5 or
-                    cell in cells and cells[cell]!=s):
-                conflicts.add(cell)
+            if not s or '::' not in s or len(s) < 5:
                 continue
             cells[cell] = s
-        conflicts |= (cells.keys() & other_writers) if helper is not None else other_writers
-        for cell in conflicts:cells.pop(cell,None)
-        # decode_slot also caches misses, and the independent class-cache
-        # scan can have inferred the first signature at a disputed cell.
-        old=set(getattr(self,'icall_cells',{})) | set(getattr(self,'_icall_conflicts',()))
-        cache=self.__dict__.get('_slot_cache',{});bss=getattr(self,'bss_usage_map',{})
-        for cell in old|cells.keys()|conflicts:
-            cache.pop(cell,None)
-            if cell not in cells and bss.get(cell,{}).get('icall'):bss.pop(cell)
-        self.rt_icall_resolve = helper
-        self._icall_conflicts = conflicts
         self.icall_cells = cells
 
     def scan_runtime_class_cache(self):
@@ -823,6 +807,13 @@ class _FieldsMixin:
                     if te2 in (0x11, 0x12) and base_tup[0] < len(self.meta.typedefs):
                         return base_tup[0]
                 return None
+            if getattr(self.bin, 'is_wasm', False):
+                base_ptr = self.bin.dword(data)
+                base_tup = self.type_from_ptr(base_ptr) if base_ptr else None
+                if base_tup and self._type_enum(base_tup) in (0x11, 0x12) and \
+                        0 <= base_tup[0] < len(self.meta.typedefs):
+                    return base_tup[0]
+                return None
             o = self.bin.va2off(data)
             if o is None:
                 return None
@@ -1013,14 +1004,18 @@ class _FieldsMixin:
         o = self.bin.va2off(ty[0])
         if o is None:
             return None
-        io = self.bin.va2off(u64(self.bin.d, o + 8))
+        width = self._pointer_size()
+        inst_ptr = self._pointer_at(ty[0] + width)
+        io = self.bin.va2off(inst_ptr) if inst_ptr else None
         if io is None:
             return None
-        argc = u64(self.bin.d, io)
-        argv = u64(self.bin.d, io + 8)
+        argc = self._pointer_at(inst_ptr)
+        argv = self._pointer_at(inst_ptr + width)
+        if argc is None or argv is None:
+            return None
         out = []
         for k in range(min(argc, 16)):
-            tp = self.bin.qword(argv + k * 8) if argv else None
+            tp = self._pointer_at(argv + k * width) if argv else None
             out.append(self.type_from_ptr(tp) if tp else None)
         return tuple(out)
 

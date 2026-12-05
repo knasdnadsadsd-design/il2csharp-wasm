@@ -105,22 +105,14 @@ class _EmitMixin:
                 return
             # nested loop header?
             if (cur != _active_loop_header and cur in self.loop_of_hdr
-                    and (self.loop_of_hdr[cur][0] - {cur} or
-                         (b.stmts and b.term and b.term[0]=='jcc' and len(set(b.succs))==2 and cur in b.succs
-                          and not self._seh_regions and not self._pad_bids))):
+                    and self.loop_of_hdr[cur][0] - {cur}):
                 # a try whose exact ehdata open/close block IS the loop
                 # header must still open/close here: the loop branch below
                 # hands the header to `_emit_loop` and never reaches the
                 # open/close calls after it
                 self._seh_open_here(cur, out)
                 self._seh_close_here(cur, blocks, out, depth)
-                from il2cpp.dec.search_loop import terminal_search
-                exit_bid = terminal_search(self, blocks, cur, stop, in_loop, out, depth)
-                if exit_bid is None:
-                    from il2cpp.dec.joined_search import joined_search
-                    exit_bid = joined_search(self, blocks, cur, stop, in_loop, out, depth)
-                if exit_bid is None:
-                    exit_bid = self._emit_loop(blocks, cur, out, in_loop, depth)
+                exit_bid = self._emit_loop(blocks, cur, out, in_loop, depth)
                 if exit_bid is None or exit_bid in stop:
                     return
                 cur = exit_bid
@@ -167,14 +159,6 @@ class _EmitMixin:
                 cond = b.cond or 'true'
                 # loop-exit branch: exactly one edge leaves the current loop
                 if in_loop and t >= 0 and f >= 0:
-                    # In a multi-latch loop the header can retry itself or
-                    # proceed into another in-loop arm. Falling through the
-                    # header stop on a retry would also execute that arm.
-                    if cur==_active_loop_header and t!=f and cur in (t,f) and t in in_loop and f in in_loop:
-                        nxt=f if t==cur else t
-                        out.extend(['if (%s)'%(cond if t==cur else '!(%s)'%cond),'{'])
-                        self._edge(cur,cur,out);out.extend(['continue;','}'])
-                        self._edge(cur,nxt,out);cur=nxt;continue
                     t_in = t in in_loop
                     f_in = f in in_loop
                     if t_in != f_in:
@@ -182,25 +166,12 @@ class _EmitMixin:
                         out.append('if (%s)' % (cond if ex == t else '!(%s)' % cond))
                         out.append('{')
                         self._edge(cur, ex, out)
-                        done = getattr(self, '_latch_return', None)
-                        if done and (cur,ex) == done[0]:
-                            for a,z in done[1]:
-                                self._edge(a,z,out)
-                            out.append('return;')
-                            done[2] = True
-                        else:
-                            out.append(self._leave_loop(blocks, ex))
+                        out.append(self._leave_loop(blocks, ex))
                         out.append('}')
                         self._edge(cur, nxt, out)
-                        witness=getattr(self,'_bottom_test_edge',None)
-                        if witness and witness[:2]==[cur,nxt]:witness[2]=True
                         cur = nxt
                         continue
                 J = self._ipdom(cur, self.pdom)
-                if J<0 and not stop and not in_loop and not self._sw_depth and not self._seh_regions and not self._pad_bids:
-                    shared=self._guarded_continuation(blocks,cur,out)
-                    if shared is not None:
-                        cur=shared;continue
                 if J >= 0 and (J in stop or blocks[J].consumed or J == cur):
                     J = -1
                 sub_stop = stop | ({J} if J >= 0 else set())
@@ -310,53 +281,6 @@ class _EmitMixin:
                     continue
                 return
             return
-
-    def _guarded_continuation(self,blocks,cur,out):
-        """One arm can return before two private linear prefixes meet. The
-        shared continuation is not a postdominator. Walk it once at parent
-        scope; replay only the constant return, never consume its epilogue.
-        """
-        b=blocks[cur];reach=getattr(self,'reach',None)
-        if (not reach or not b.cond or not b.term or b.term[0]!='jcc' or self.loop_of_hdr or
-                len(blocks)>256 or set(b.succs)!=set(b.term[1:])):return None
-        t,f=b.term[1:];roots=(t,f)
-        if t==f or any(k not in reach or blocks[k].consumed for k in roots):return None
-        def incoming(k):return {i for i in blocks[k].preds if i in reach}
-        for guarded in roots:
-            g=blocks[guarded]
-            if (not g.term or g.term[0]!='jcc' or not g.cond or incoming(guarded)!={cur} or
-                    len(g.succs)!=2 or set(g.succs)!=set(g.term[1:])):continue
-            ends=[i for i in g.succs if i in reach and blocks[i].term==('ret',) and not blocks[i].stmts and
-                  not blocks[i].succs and blocks[i].ret in ('','0','1','true','false')]
-            if len(ends)!=1 or ends[0] in roots:continue
-            ret=ends[0];cont=next(i for i in g.succs if i!=ret)
-            def linear(prev,k):
-                path=[]
-                while k in reach and k!=cur and k!=ret and not blocks[k].consumed and not blocks[k].is_entry:
-                    if len(incoming(k))>1:return path,k,prev
-                    z=blocks[k];term=z.term or ()
-                    if (k==guarded or k in path or len(path)>=24 or incoming(k)!={prev} or not term or
-                            term[0] not in ('fall','jmp') or z.succs!=[term[1]]):break
-                    path.append(k);prev,k=k,term[1]
-                return None
-            paths={k:linear(guarded,cont) if k==guarded else linear(cur,k) for k in roots}
-            if not all(paths.values()):continue
-            a,j,p=paths[t];c,k,q=paths[f]
-            if j!=k or p==q or j in (cur,guarded,ret) or incoming(j)!={p,q} or set(a)&set(c):continue
-            # No graph or output mutation before the complete proof. Edge
-            # copies, including the direct-to-join case, stay in their arm.
-            for first,header in ((t,'if (%s)'%b.cond),(f,'else')):
-                out.extend([header,'{']);self._edge(cur,first,out)
-                if first==guarded:
-                    g.consumed=True;out.extend(g.stmts)
-                    out.extend(['if (%s)'%(g.cond if ret==g.term[1] else '!(%s)'%g.cond),'{'])
-                    self._edge(guarded,ret,out);rv=blocks[ret].ret
-                    out.extend(['return %s;'%rv if rv else 'return;','}']);self._edge(guarded,cont,out)
-                for n in paths[first][0]:
-                    z=blocks[n];z.consumed=True;out.extend(z.stmts);self._edge(n,z.term[1],out)
-                out.append('}')
-            return j
-        return None
 
     # fix 62: the old spelling was r'^\(?(.+?) - (\d+)\)?$', whose
     # two optional parens are INDEPENDENT -- `(num1 & 0xFF) - 97`
@@ -566,49 +490,6 @@ class _EmitMixin:
             return None
         return e
 
-    def _linear_search_loop(self,blocks,hdr,latch,body,exits,outer,out,depth):
-        """Bottom-tested loop with linear exit arms converging at one join.
-        Render each exit's work *inside* its guard; only the common join
-        follows the loop. Test the latch before its back-edge copies."""
-        if not outer or len(exits)!=2 or hdr==latch or self._seh_regions or self._sw_depth:return None
-        chain=[];seen=set();k=hdr
-        while k in body and k not in seen:
-            b=blocks[k];term=b.term or ();inside=[n for n in b.succs if n in body]
-            if (b.consumed or (k!=hdr and (k in self.loop_of_hdr or set(b.preds)!={chain[-1]})) or
-                    len(inside)!=1 or not term or term[0] not in ('jmp','fall','jcc') or
-                    (term[0]=='jcc')!=(len(b.succs)==2)):return None
-            seen.add(k);chain.append(k);k=inside[0]
-        if seen!=body or k!=hdr or chain[-1]!=latch or blocks[latch].term[0]!='jcc':return None
-        def tail(n):
-            path=[]
-            while 0<=n<len(blocks) and n not in body and n not in path and len(path)<32:
-                path.append(n);b=blocks[n]
-                if not b.term or b.term[0] not in ('jmp','fall') or len(b.succs)!=1:break
-                n=b.succs[0]
-            return path
-        paths={n:tail(n) for n in exits};a,z=paths.values();join=next((n for n in a if n in z),None)
-        if join is None or blocks[join].consumed or outer and join not in outer:return None
-        for start,path in paths.items():
-            arm=path[:path.index(join)];prev=body
-            for n in arm:
-                b=blocks[n]
-                if b.consumed or n in self.loop_of_hdr or outer and n not in outer or not set(b.preds)<=prev:return None
-                prev={n}
-            paths[start]=arm
-        # No other entry can land in the middle of a private arm.
-        if blocks[hdr].insns:out.append('%sL_%x:'%(LBL,blocks[hdr].insns[0].ip))
-        out.extend(('while (true)','{'));self._brace_push('loop')
-        for k in chain:
-            b=blocks[k];b.consumed=True;out.extend(b.stmts);t=b.term
-            if t[0]=='jcc':
-                ex,nxt=(t[1],t[2]) if t[1] not in body else (t[2],t[1]);cond=b.cond or 'true'
-                out.extend(('if (%s)'%(cond if ex==t[1] else '!(%s)'%cond),'{'));self._edge(k,ex,out)
-                for n in paths[ex]:
-                    a=blocks[n];a.consumed=True;out.extend(a.stmts);self._edge(n,a.succs[0],out)
-                out.extend(('break;','}'));self._edge(k,nxt,out)
-            else:self._edge(k,t[1],out)
-        out.append('}');self._brace_pop(blocks,out,depth);return join
-
     def _emit_loop(self, blocks, hdr, out: List[str], outer_loop: Set[int],
                    depth: int) -> Optional[int]:
         body_ids, latch = self.loop_of_hdr[hdr]
@@ -620,9 +501,6 @@ class _EmitMixin:
                     exits.add(s)
         # back-edge source latch block jcc -> do-while style if header isn't the jcc
         h_term = h.term or ('stop',)
-        if h_term[0] in ('jmp','fall'):
-            join=self._linear_search_loop(blocks,hdr,latch,body_ids,exits,outer_loop,out,depth)
-            if join is not None:return join
         cond_at_top = h_term[0] == 'jcc'
         top_true_in = cond_at_top and h_term[1] in body_ids
         top_false_in = cond_at_top and h_term[2] in body_ids
@@ -653,29 +531,20 @@ class _EmitMixin:
             out.append('%sL_%x:' % (LBL, h.insns[0].ip))
         out.extend(h.stmts)
         hdr_exit = -1
-        success_exit = None
         if cond_at_top:
             t_in = h_term[1] in body_ids
             f_in = h_term[2] in body_ids
             c = h.cond or 'true'
-            if t_in != f_in:
-                hdr_exit = h_term[2] if t_in else h_term[1]
-            # A search can have two different exits: exhaustion returns,
-            # while a match breaks to code that uses the selected element.
-            # A compact while condition would send *both* to that code.
-            if (hdr_exit >= 0 and len(exits) == 2 and not outer_loop and not self._seh_regions and
-                    blocks[hdr_exit].term == ('ret',) and blocks[hdr_exit].ret == '' and not blocks[hdr_exit].stmts and
-                    not any(hdr_exit in blocks[n].succs for n in body_ids if n != hdr)):
-                success_exit, = exits - {hdr_exit}
-            condition = (c if t_in else '!(%s)' % c) if hdr_exit >= 0 and success_exit is None else 'true'
-            out.append('while (%s)' % condition)
+            if t_in and not f_in:
+                out.append('while (%s)' % c)
+                hdr_exit = h_term[2]
+            elif f_in and not t_in:
+                out.append('while (!(%s))' % c)
+                hdr_exit = h_term[1]
+            else:
+                out.append('while (true)')
             out.append('{')
             self._brace_push('loop')
-            if success_exit is not None:
-                out.append('if (%s)' % ('!(%s)' % c if t_in else c))
-                out.append('{')
-                self._edge(hdr, hdr_exit, out)
-                out.extend(('return;', '}'))
             start = h_term[1] if t_in else h_term[2]
             if start == hdr or start not in body_ids:
                 start = h_term[2] if h_term[2] in body_ids and h_term[2] != hdr else None
@@ -697,36 +566,8 @@ class _EmitMixin:
         saved_sw = self._sw_depth
         self._sw_depth = 0
         if start is not None:
-            saved_return = getattr(self,'_latch_return',None)
-            self._latch_return = None
-            if (cond_at_bottom and not outer_loop and not self._seh_regions and not saved_sw and len(exits)==2 and
-                    not latch_b.consumed and all(hdr not in blocks[n].succs for n in body_ids if n!=latch_b.bid)):
-                # Bottom-tested search: one internal match edge leads to work;
-                # the exhausted latch may instead just unwind and return. A
-                # break for both exits would run the match action on a miss.
-                other = next((n for n in latch_b.succs if n in exits),None)
-                k = other; path = []; seen = set()
-                while k is not None and k >= 0 and k not in seen and k not in body_ids and not blocks[k].stmts:
-                    term = blocks[k].term
-                    if term == ('ret',) and blocks[k].ret == '':
-                        if not any(other in blocks[n].succs for n in body_ids if n!=latch_b.bid):
-                            self._latch_return = [(latch_b.bid,other),path,False]
-                        break
-                    if not term or term[0] not in ('jmp','fall'):
-                        break
-                    seen.add(k); path.append((k,term[1])); k=term[1]
-            simple_latch = (cond_at_bottom and latch_b.bid != hdr and not latch_b.consumed and
-                            all(hdr not in blocks[n].succs for n in body_ids if n!=latch_b.bid) and
-                            not self._seh_regions and exits == set(latch_b.succs)-{hdr})
             self._edge(hdr, start, out)
-            old_witness=getattr(self,'_bottom_test_edge',None)
-            self._bottom_test_edge=[latch_b.bid,hdr,False] if simple_latch else None
             self._seq(blocks, start, {hdr}, body_ids, out, depth + 1)
-            tested=bool(self._bottom_test_edge and self._bottom_test_edge[2]);self._bottom_test_edge=old_witness
-            bottom_return = self._latch_return is not None and self._latch_return[2]
-            if bottom_return:
-                success_exit, = exits-{self._latch_return[0][1]}
-            self._latch_return = saved_return
         else:
             # header is its own body (back-edge straight to itself): the
             # body's real work lives in the (hdr,hdr) phi copies, which
@@ -743,20 +584,7 @@ class _EmitMixin:
         if cond_at_bottom:
             c = latch_b.cond or 'true'
             back_taken = latch_b.term[1] == hdr  # taken edge returns to header
-            # In a two-block bottom-tested loop _seq emitted the latch test
-            # as `if (exit) break;`, *then* the back-edge copies. Testing the
-            # same text again after a counter copy tests the next iteration's
-            # index and skips the last item. Leave the actual exit guard in
-            # charge when there is no other edge back to this header.
-            repeated = (start is not None and tested and any(
-                            (a := re.match(r'^(v\d+) = ',s)) and re.search(r'\b'+a[1]+r'\b',c)
-                            for s in self.phi_copies.get((latch_b.bid,hdr),())))
-            if start is not None and tested and exits:
-                # When the exit initializes a join, falling through via a
-                # second condition would bypass the exit copies altogether.
-                ex=next(iter(exits))
-                repeated |= bool(self.phi_copies.get((latch_b.bid,ex)))
-            out.append('while (%s);' % ('true' if repeated or (start is not None and bottom_return) else c if back_taken else '!(%s)' % c))
+            out.append('while (%s);' % (c if back_taken else '!(%s)' % c))
         elif not cond_at_top:
             out.append('while (true);')
         # the loop's tail must land BEFORE the brace-pop flush: a try that
@@ -769,9 +597,7 @@ class _EmitMixin:
         self._brace_pop(blocks, out, depth)
         # continue after the loop
         e = None
-        if success_exit is not None:
-            e = success_exit
-        elif len(exits) == 1:
+        if len(exits) == 1:
             e = next(iter(exits))
         elif exits:
             # pick the RPO-first exit; others will surface as leftovers/labels

@@ -1,7 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.cfg import _LIT_RX, _in_string
-from il2cpp.metadata import source_params
-from il2cpp.names import emit_ident
 
 
 class _LateDecompiler:
@@ -255,11 +253,7 @@ class _SugarMixin:
             s = s[:am.start()] + s[end:]
             pos = am.start()
 
-    # The first alternative is the original ASCII rule, byte-for-byte; the
-    # second admits an obfuscated (non-ASCII) property name, which the old
-    # pattern could never match, so `<X>k__BackingField` reached the tree raw
-    # and unlexable.
-    _BK_RX = re.compile(r'<([A-Za-z_]\w*|[^<>\x00-\x7f][^<>]*)>k__BackingField')
+    _BK_RX = re.compile(r'<([A-Za-z_]\w*)>k__BackingField')
     _STATIC_ADDR_RX = re.compile(
         r'(typeof\(([A-Za-z_][\w.]*(?:<[^()]*>)?)\)\.__static_fields'
         r'(?: \+ (0x[0-9a-fA-F]+|\d+))?)')
@@ -279,8 +273,7 @@ class _SugarMixin:
             parts = re.split(r'("[^"\\]*(?:\\.[^"\\]*)*")', s)
             for k in range(0, len(parts), 2):
                 parts[k] = self._fold_static_addrs(parts[k])
-                parts[k] = self._BK_RX.sub(
-                    lambda m: emit_ident(m.group(1)), parts[k])
+                parts[k] = self._BK_RX.sub(r'\1', parts[k])
                 # stale receiver parens (fix 40d): a fix-40 fold
                 # parenthesized the then-complex receiver, and a
                 # rewrite here (accessor -> property) simplified the
@@ -402,7 +395,7 @@ class _SugarMixin:
             params = {}
             try:
                 if m is not None:
-                    for p in source_params(L.meta, m):
+                    for p in L.meta.method_params(m):
                         pn = getattr(p, 'name', None)
                         if pn and pn not in self._SF_KW:
                             params[pn] = p.type

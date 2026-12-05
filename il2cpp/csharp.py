@@ -1,5 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
-from il2cpp.names import emit_ident, safe_ident, sanitize
+from il2cpp.names import safe_ident, sanitize
 
 MEMBER_VIS = {0: '', 1: 'private ', 2: 'private protected ', 3: 'internal ',
               4: 'protected ', 5: 'protected internal ', 6: 'public ',
@@ -75,19 +75,7 @@ def source_field_name(il, fi):
                 occupied.add(name)
                 names[i] = name
         il._source_field_names = names
-    return names.get(fi, emit_ident(il.meta.fields[fi].name))
-
-
-def declares_member_name(il, td, name):
-    """Could a declaration on this type hide an inherited C# member?"""
-    meta = il.meta
-    names = [source_field_name(il, i) for i in meta.type_fields(td)]
-    names.extend(meta.methods[i].name for i in meta.type_methods(td))
-    for table, start, count in ((meta.properties, td.property_start, td.property_count),
-                                (meta.events, td.event_start, td.event_count)):
-        names.extend(meta.getstr(table[start+i][0]) for i in range(count))
-    names.extend(meta.typedefs[i].name for i in meta.nested_types[td.nested_start:td.nested_start+td.nested_count])
-    return any(safe_ident(n) == name for n in names)
+    return names.get(fi, il.meta.fields[fi].name)
 
 
 class UsingTracker:

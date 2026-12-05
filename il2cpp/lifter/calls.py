@@ -1,27 +1,11 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import csharp_type_name
-from il2cpp.names import emit_ident
 from il2cpp.expr import acc_get, acc_lhs, acc_set
 from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R4_TY, _R8_TY, _REFARG_RX, _USE_BIND_MIN, _byref_arg_render, _is_unresolved_gp, _recv_fold, _recv_shaped
 from il2cpp.runtime.meta import IMM_OPS
 from il2cpp.text import _int_lit, _deref_spans_all, _norm_twin, _paren_spans_all, _term_up, disp_add, reg_name, rty_has_value, strip_outer
 from il2cpp.x64 import ARG_REGS, ARG_XMM, KLASS_VTABLE, VOLATILE
 from il2cpp.entrylive import entry_live_args, xmm0_result_width
-from il2cpp.shared_icall import shared_icall
-from il2cpp.shared_getter import shared_getter
-from il2cpp.module_getter import module_getter
-from il2cpp.material_setter import material_read
-from il2cpp.decrement_getter import decrement_read
-from il2cpp.copied_getter import copied_struct_getter
-from il2cpp.indexed_particle import indexed_particle
-from il2cpp.reparent import reparent_call
-from il2cpp.sret_copy import copied_product
-from il2cpp.generic_array import ref_array_call
-from il2cpp.shared_coroutine import shared_coroutine
-from il2cpp.static_getter import static_getter
-from il2cpp.awaiter import awaiter_completion, yield_producer, yield_result
-from il2cpp.shared_field import shared_field_read
-from il2cpp.shared_action import shared_base_action, shared_void_action
 
 def _fp32_arg_ok(text):
     """True when an argument text is spellable enough to print.
@@ -55,11 +39,7 @@ class _CallsMixin:
             nm = m.name.lstrip('.')
             nm = nm.replace('|', '_')
             nm = nm.replace('@', '_')
-            # A non-ASCII (obfuscated) name must spell exactly what the
-            # declaration spells, or the call cannot bind -- and when it
-            # starts with U+0D3B it is not even lexable. ASCII keeps today's
-            # bytes.
-            return emit_ident('%s.%s' % (tpart, nm))
+            return '%s.%s' % (tpart, nm)
         if kind == 'generic':
             return self.il.generic_method_name(payload)
         if kind == 'thunk':
@@ -1550,7 +1530,7 @@ class _CallsMixin:
         loop-header placement alone does not establish those properties.
         """
         if getattr(self, '_array_allocation_loop_guard',
-                   getattr(self, '_memory_rhs_loop_guard', False)) and ip not in getattr(self, '_single_array_allocs', ()):
+                   getattr(self, '_memory_rhs_loop_guard', False)):
             # the loop guard keeps the old full-text representation (no
             # per-allocation temp until per-iteration identity is proved),
             # but the value is still this exact newarr on every execution,
@@ -1764,8 +1744,8 @@ class _CallsMixin:
                 return None
             t2 = td
             ns2 = (t2.namespace + '.') if t2.namespace else ''
-            name = emit_ident('%s%s.%s' % (ns2, t2.name,
-                                method.name.lstrip('.').replace('|', '_').replace('@', '_')))
+            name = '%s%s.%s' % (ns2, t2.name,
+                                method.name.lstrip('.').replace('|', '_').replace('@', '_'))
             return mi, (class_args or None), name, rty
         except Exception:
             return None
@@ -2192,41 +2172,22 @@ class _CallsMixin:
             if e is None:
                 continue
             off = getattr(e, '_stack_offset', None)
-            name = e.text[1:] if e.text.startswith('&') and _REFARG_RX.fullmatch(e.text[1:]) else None
-            if name and off is None:
-                # A full-width home reload can retain the name but lose the
-                # offset. Do not guess if two physical homes share a name.
-                homes=[a for a,nm in self.stack_map.items() if nm==name]
-                if len(homes)==1:off=homes[0]
-            if name:
-                self._kill_stale(name)
             if off is None:
                 continue
-            # Invalidate bytes of the actual pointee, not the size of an
-            # open VAR or the size of a pointer. Preserve disjoint spills.
-            pt = self._class_type_subst(pt)
-            if ((bits >> 16) & 0xff) == 0x10:
-                pointee = self.il.type_from_ptr(pt[0])
-            else:
-                pointee = (pt[0], pt[1] & ~(1 << 29))
-            size = self.il._sf_field_size(pointee, 0) if pointee is not None and self.il._type_enum(pointee) not in (0x13,0x1e) else None
-            # A partial overlap invalidates the whole cached tile: leaving
-            # a fragment that still prints the pre-call whole value could
-            # manufacture a nonzero high dword. Keep only disjoint tiles.
-            for k in list(self.regs):
-                if k.startswith('!mem:'):
-                    _,lo,n=k.split(':');lo=int(lo)
-                    if lo+int(n)>off and (not size or size<0 or lo<off+size):self.regs.pop(k,None)
-            aliases=getattr(self,'addr_of',{})
-            for start,nm in self.stack_map.items():
-                if size and size>0 and start>=off+size:continue
-                v=self.stack_values.get(nm)
-                if nm!=name and v is None and nm not in aliases:continue
-                sl=getattr(v,'_slice',None);ty=getattr(v,'ty',None)
-                width=8 if nm in aliases else sl[2] if sl else self.il._sf_field_size(ty,0) if ty else None
-                if nm!=name and width and width>0 and start+width<=off:continue
-                self.stack_values.pop(nm,None);aliases.pop(nm,None)
-                if nm!=name:self._kill_stale(nm)
+            name = e.text[1:] if e.text.startswith('&') and _REFARG_RX.fullmatch(e.text[1:]) else None
+            if name is None:
+                for addr, nm in self.stack_map.items():
+                    if addr == off:
+                        name = nm
+                        break
+            if name is None:
+                continue
+            pointee = (pt[0], pt[1] & ~(1 << 29))
+            size = self.il._sf_field_size(pointee, 0)
+            if size is not None:
+                self._stack_store(off, size, None)
+            self.stack_values.pop(name, None)
+            self._kill_stale(name)
 
     @staticmethod
     def _single_field_arg(arg_text, param_ty, param_byref, x_ty, chain, is_enum, is_valuetype=True):
@@ -2417,7 +2378,6 @@ class _CallsMixin:
         self.delegate_mi = None
         self.delegate_recv = None
         self._call_class_args = None
-        self._call_class_refs = {}
         if ins.op0_kind == OpKind.NEAR_BRANCH64:
             target = ins.near_branch_target
             name = self._call_name(target)
@@ -2580,18 +2540,6 @@ class _CallsMixin:
             if slot_e is not None and not slot_e._unk and slot_e.text \
                     and slot_e.text.strip() not in ('?', '_'):
                 res = self._mk(slot_e.text, slot_e.ty, slot_e.kind)
-                # The value-returning init thunk dereferences its TypeInfo
-                # slot. Its result is now the class, just as with a direct
-                # slot load, not the slot address. This lets object_new keep
-                # the allocated class when binding and resolving shared ctors.
-                if (slot_e.kind == 'usage' and getattr(slot_e, '_typeinfo_slot', None) is not None
-                        and slot_e.ty and self.il._type_enum(slot_e.ty) == 0x12
-                        and not (slot_e.ty[1] & (1 << 29)) and slot_e.ty[0] == getattr(slot_e, '_td', None)
-                        and 0 <= slot_e.ty[0] < len(self.meta.typedefs)
-                        and self.meta.typedefs[slot_e.ty[0]].generic_container == -1
-                        and res.text == 'typeof(%s)' % self.il.type_name(slot_e.ty)):
-                    res.kind = 'klass'
-                    res._td = slot_e._td
                 res._no_bind = True
                 self.regs['RAX'] = res
             if self.asm_comments and asm:
@@ -2712,14 +2660,6 @@ class _CallsMixin:
                     self.emit(ins.ip, '', asm)
                 return
 
-        # Inspect the freshly stored awaiter before unknown calls invalidate
-        # stack slots passed by address. Only consume this proof if normal
-        # call resolution still has no MethodDef.
-        awaiter = (awaiter_completion(self, ins, gpr_exprs, xmm_exprs) if target and
-                   '/*shared body,' in name else None)
-        yielded = (yield_producer(self, ins, gpr_exprs, xmm_exprs) if target and not awaiter and
-                   '/*shared body,' in name else None)
-
         # These two System.String names share one native string-equality
         # body. Emit its string == behavior without assigning a MethodDef.
         if (target is not None and '/*shared body,' in name
@@ -2737,7 +2677,6 @@ class _CallsMixin:
                 self.regs.pop('XMM%d' % i, None)
             self._fresh_unknowns()
             self.regs['RAX'] = result
-            if ins.ip in getattr(self,'_decision_calls',()):self._decision_results[ins.ip]=result
             if self.asm_comments and asm:
                 self.emit(ins.ip, '', asm)
             return
@@ -2867,8 +2806,8 @@ class _CallsMixin:
                 m2 = self.meta.methods[info[1]]
                 t2 = self.meta.typedefs[m2.declaring]
                 ns2 = (t2.namespace + '.') if t2.namespace else ''
-                name = emit_ident('%s%s.%s' % (ns2, t2.name,
-                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_')))
+                name = '%s%s.%s' % (ns2, t2.name,
+                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_'))
             else:
                 info = self._shared_object_receiver_target(cands, recv)
                 if info is None:
@@ -2898,43 +2837,6 @@ class _CallsMixin:
                     if i < len(args):
                         args = args[:i] + args[i + 1:]
                     break
-        void_action = None
-        copied_getter = (copied_struct_getter(self,ins,gpr_exprs)
-                         if target and cands and len(cands)>1 else None)
-        copied_getter=getattr(self,'_checked_element_getters',{}).pop(ins.ip,None) or copied_getter
-        joined=getattr(self,'_joined_getters',{}).get(ins.ip)
-        if joined is not None and len(gpr_exprs)>1:
-            r=gpr_exprs[1]
-            if r and r.kind=='ptr' and re.fullmatch(r'&s_[0-9a-fA-F]+',r.text):
-                copied_getter=(joined,r.text[1:]+'.'+self._accessor_prop(joined)[1])
-        if copied_getter and info is not None and info != ('method',copied_getter[0]):
-            copied_getter = None
-        indexed_setter = None
-        lookup = getattr(self,'_component_lookups',{}).get(ins.ip)
-        ordinary = ins.ip in getattr(self,'_ordinary_lookups',())
-        load = getattr(self,'_lookup_field_origins',{}).get(ins.ip)
-        if load is not None and getattr(self,'_lookup_field_values',{}).get(load) is not recv:lookup=None
-        previous=getattr(self,'_previous_lookup',{}).get(ins.ip)
-        if previous is not None and getattr(self,'_material_values',{}).get(previous) is not recv:lookup=None
-        if ordinary and (not recv or recv.kind!='obj'):lookup=None
-        if lookup and (info != ('generic',lookup[0]) or not recv or not recv.ty or recv._unk or
-                       self.il._closed_type_key(recv.ty) != (0x12,recv.ty[0],0) or lookup[1] not in self.il.base_chain_tds(recv.ty[0]) or
-                       getattr(gpr_exprs[1],'_usg_idx',None) != lookup[0]):
-            lookup = None
-        if info is None and target and '/*shared body,' in name:
-            indexed = None if copied_getter else indexed_particle(self,ins,gpr_exprs)
-            if indexed:
-                info = ('method',indexed[1])
-                if indexed[0]:
-                    indexed_setter = indexed[2]
-                else:
-                    copied_getter = indexed[1:]
-            else:
-                info = ('method',copied_getter[0]) if copied_getter else yield_result(self, ins, gpr_exprs, xmm_exprs)
-            if info is None:
-                void_action = info = shared_void_action(self, ins, gpr_exprs, xmm_exprs)
-            if info is not None:
-                name = self._info_name(info)
         # A fresh delegate plus its metadata method pointer proves the ctor,
         # even when the native body is shared with Invoke specializations.
         delegate_target = None
@@ -2964,7 +2866,6 @@ class _CallsMixin:
         rty = None
         mi = None
         shared_rty = False
-        array_call = None
         if info and info[0] in ('method', 'generic'):
             mi = info[1] if info[0] == 'method' else self.il.method_specs[info[1]][0]
             if mi is not None and 0 <= mi < len(self.meta.methods):
@@ -2974,15 +2875,8 @@ class _CallsMixin:
                     closed_return = self.il.candidate_return_type(info)
                     if closed_return is not None:
                         rty = closed_return
-                    elif rty and self.il._type_enum(rty) == 0x1d:
-                        array_call = ref_array_call(self, ins, info, gpr_exprs, xmm_exprs)
-                        if array_call:
-                            rty = array_call[0]
                     self._call_class_args = self.il._method_spec_type_args(
                         self.il.method_specs[info[1]][1])
-                    if self._call_class_args:
-                        from il2cpp.class_byref import byref_context
-                        self._call_class_refs=byref_context(self,ins,info,gpr_exprs)
         if info and info[0] == 'generic':
             home = self._proved_struct_home(info, args, rty)
             if home is not None:
@@ -3120,8 +3014,8 @@ class _CallsMixin:
                 m2 = self.meta.methods[vm]
                 t2 = self.meta.typedefs[m2.declaring]
                 ns2 = (t2.namespace + '.') if t2.namespace else ''
-                name = emit_ident('%s%s.%s' % (ns2, t2.name,
-                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_')))
+                name = '%s%s.%s' % (ns2, t2.name,
+                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_'))
                 rt_idx = m2.return_type
                 rty = self.il.types[rt_idx] if 0 <= rt_idx < len(self.il.types) else None
                 # fix 129b: a slot declared on the receiver's own generic
@@ -3151,8 +3045,8 @@ class _CallsMixin:
                 mi = None
             else:
                 ns2 = (t2.namespace + '.') if t2.namespace else ''
-                name = emit_ident('%s%s.%s' % (ns2, t2.name,
-                                    m2.name.lstrip('.').replace('|', '_').replace('@', '_')))
+                name = '%s%s.%s' % (ns2, t2.name,
+                                    m2.name.lstrip('.').replace('|', '_').replace('@', '_'))
                 rt_idx = m2.return_type
                 rty = self.il.types[rt_idx] \
                     if 0 <= rt_idx < len(self.il.types) else None
@@ -3236,14 +3130,6 @@ class _CallsMixin:
                     % (_loc.text[1:], _val.text, _cmp.text),
                     _val.ty if isinstance(_val.ty, tuple) else None, 'obj')
                 self.regs['RAX'] = _e
-                retry=getattr(self,'_cas_retry_sites',{}).get(ins.ip)
-                if retry:
-                    jump,cmp,field,ty,owner,reg=retry
-                    expected=dict.get(self.regs,reg)
-                    if (_loc.text in ('&'+self.il.typedef_full(owner)+'.'+field,'&typeof('+self.il.typedef_full(owner)+').'+field) and
-                            expected is _cmp and not expected._unk and
-                            self.il._closed_type_key(_val.ty)==self.il._closed_type_key(ty)):
-                        self._cas_retry_values[jump]=_e,expected,cmp
                 if self.asm_comments and asm:
                     self.emit(ins.ip, '', asm)
                 return
@@ -3340,14 +3226,13 @@ class _CallsMixin:
             stack_address = getattr(arg_exprs[0], '_stack_offset', None) if arg_exprs else None
             if stack_address is not None and hasattr(self.il, '_sf_field_size'):
                 prev = getattr(self, '_sret_home_buf', {}).get(stack_address)
-                fresh = ins.ip in getattr(self, '_snapshot_srets', ())
-                if not fresh and prev is not None and prev[1] == rty:
+                if prev is not None and prev[1] == rty:
                     buf = prev[0]
                 else:
                     buf = self.new_var()
                     self._var_types[buf] = rty
                     hb = getattr(self, '_sret_home_buf', None)
-                    if hb is not None and not fresh:
+                    if hb is not None:
                         hb[stack_address] = (buf, rty)
             rest = args[1:]
             short2 = None
@@ -3424,23 +3309,7 @@ class _CallsMixin:
                         _sg2 = self._accessor_sugar(mi, _r2, list(rest[1:]))
                     if _sg2 is not None and _sg2[0] == 'expr':
                         short2 = _sg2[1]
-                if short2 is None and m2.name == 'op_Multiply':
-                    short2 = copied_product(self, ins, m2, rest, arg_exprs)
-            converted = getattr(self,'_converted_setter',None)
-            if (converted and converted[0].conversion == ins.ip and rty == converted[0].curve_type and
-                    stack_address == converted[0].homes[1] and mi is not None and m2.name == 'op_Implicit' and rest == [converted[0].value]):
-                # This is a user-defined conversion with observable effects.
-                # Materialize it at the call, using legal C# cast syntax.
-                short2 = acc_get('(%s)%s' % (self.il.type_name(rty),rest[0]))
-            elif converted and converted[0].conversion == ins.ip:
-                self._converted_setter = None
             self._kill_stale(buf)
-            if copied_getter is not None:
-                short2 = acc_get(copied_getter[1]) + ' /* shared getter */'
-            if (short2 and mi is not None and (ins.ip in getattr(self, '_snapshot_srets', ()) or
-                    getattr(self, '_module_reads', {}).get(ins.ip) == mi) and
-                    m2.name.startswith('get_') and not short2.startswith('__accget(')):
-                short2 = acc_get(short2)
             if short2 is not None:
                 self.emit(ins.ip, '%s = %s;' % (buf, short2), asm)
             else:
@@ -3468,8 +3337,6 @@ class _CallsMixin:
             # too would re-lose the cases it cannot see (a struct whose
             # single field is a 64-byte struct has no offset >= 0x18).
             self.regs['RAX'] = Expr('&%s' % buf, rty, 'ptr')
-            self._last_sret = ins.ip, dict.get(self.regs, 'RAX')
-            self._last_accessor_sret = self._last_sret if copied_getter is not None else None
             self.regs['RAX']._stack_offset = stack_address
             return
 
@@ -3482,7 +3349,6 @@ class _CallsMixin:
 
         # --- trim args to the known signature; instance-style rendering
         short = None
-        bind_long_virtual = False
         if mi is not None and 0 <= mi < len(self.meta.methods):
             m2 = self.meta.methods[mi]
             want = m2.param_count + (0 if m2.is_static else 1)
@@ -3501,8 +3367,8 @@ class _CallsMixin:
             # ABI position so float params, stack args and the hidden sret
             # slot all land in the right place before any arity trim.
             self._hint_arg_types(args, arg_exprs, mi, rty)
-            args = self._positional_args(args, m2, rty)
             self._kill_byref_slots(mi, rty, arg_exprs)
+            args = self._positional_args(args, m2, rty)
             if len(args) > want:
                 args = args[:want]
             args = self._materialize_float_lanes(args, arg_exprs, m2, rty)
@@ -3517,9 +3383,6 @@ class _CallsMixin:
             # instance join below adds its own
             mdot = (mname[1:] if mname.startswith('.') else mname)
             mdot = mdot.replace('|', '_').replace('@', '_')
-            # an obfuscated member must render the spelling its
-            # declaration uses (ASCII is returned unchanged)
-            mdot = emit_ident(mdot)
             # explicit interface implementations carry dotted accessor names
             # (IFace.get_X); the accessor checks read the last segment
             mbase = mname.rpartition('.')[2] if '.' in mname else mname
@@ -3531,13 +3394,7 @@ class _CallsMixin:
                 mbase = 'get_Item' if _ap137[0] == 'get' else 'set_Item'
             # a proved generic identity (exact hidden-slot match) prints its
             # closed token; the metadata open name feeds only the guards
-            if lookup:
-                if recv.ty[0] != lookup[1]:
-                    recv_txt = '((%s)%s)' % (self.il.typedef_full(lookup[1]), _recv_fold(recv_txt))
-                mdot = '%s<%s>' % (lookup[3], self.il.type_name(lookup[2]))
-            elif array_call:
-                mdot = array_call[1]
-            elif info is not None and info[0] == 'generic':
+            if info is not None and info[0] == 'generic':
                 try:
                     gname = self.il.generic_method_name(info[1])
                 except Exception:
@@ -3632,12 +3489,6 @@ class _CallsMixin:
                 rest = [delegate_target]
             if m2.name == '.ctor' and not m2.is_static \
                     and self._complete_fresh_constructor(recv, rest):
-                # A consumer's `object` field describes the destination, not
-                # the allocation. Record the actual completed constructor,
-                # never just a text match on an arbitrary `new` expression.
-                if (not self.dry and recv.ty and self.il._closed_type_key(recv.ty)==(0x12,m2.declaring,0) and
-                        self.meta.typedefs[m2.declaring].generic_container==-1 and re.fullmatch(r't\d+',recv.text)):
-                    self._bound_constructor_types[recv.text]=recv.ty
                 return
             # property accessors fold through ANY receiver: the accessor's
             # own metadata declares arg0 an instance of the declaring type,
@@ -3667,18 +3518,6 @@ class _CallsMixin:
                         short = cand
                 elif mbase.startswith('set_') and len(rest) == 1 and not rty_has_value(self, rty):
                     cand = None
-                    if indexed_setter:
-                        self.emit(ins.ip, '%s.%s = 0f /* shared implementation */;' % (indexed_setter, mbase[4:]), asm)
-                        return
-                    converted = getattr(self,'_converted_setter',None)
-                    if converted and converted[0].setter == ins.ip:
-                        plan, module = converted
-                        ip, echo = self._last_sret or (None,None)
-                        if (ip == plan.conversion and echo.ty == plan.curve_type and echo.text.startswith('&') and
-                                (getattr(gpr_exprs[0],'_stack_offset',None),getattr(echo,'_stack_offset',None),
-                                 getattr(gpr_exprs[1],'_stack_offset',None)) == plan.homes):
-                            recv_txt, rest = module.text, [echo.text[1:]]
-                        self._converted_setter = None
                     lv = '%s.%s' % (_recv_fold(recv_txt), mbase[4:])
                     acc_hint = self._hint_accessor_recv(recv, m2)
                     if acc_hint is not None:
@@ -3710,33 +3549,11 @@ class _CallsMixin:
                         self.regs.pop(rr, None)
                     return
                 else:
-                    # A CALL rel32 can select the parent implementation just
-                    # as a tail JMP can. `this.M()` would dispatch straight
-                    # back into the override. Keep genuine virtual calls and
-                    # calls on a different instance on the normal path.
-                    if (recv_txt == 'this' and not rest and not m2.param_count and m2.name != 'Finalize'
-                            and rty and self.il._type_enum(rty) == 1 and ins.mnemonic == Mnemonic.CALL
-                            and ins.op0_kind == OpKind.NEAR_BRANCH64 and
-                            self._direct_base_target(ins.near_branch_target, mi, recv)):
-                        recv_txt = 'base'
                     cand = '%s.%s(%s)' % (_recv_fold(recv_txt), mdot, ', '.join(rest))
-                    if len(cand) < 150 or lookup and ordinary:
+                    if len(cand) < 150:
                         short = cand
-                    elif (vt_slot is not None and self._call_class_args and
-                          recv.kind == 'obj' and _BARE_TOKEN_RX.fullmatch(recv_txt) and
-                          m2.generic_container == -1 and not m2.flags & 0x800 and
-                          rty is not None and self.il._type_enum(rty) == 2 and
-                          not (rty[1] & (1 << 29))):
-                        # A closed virtual comparer can have two fully expanded
-                        # struct arguments. Its size changes neither its receiver
-                        # nor its result. Bind once here before a later movzx
-                        # can turn the oversized expression into a zero temp.
-                        short, bind_long_virtual = cand, True
         if short is None and mi is not None and 0 <= mi < len(self.meta.methods):
             m2 = self.meta.methods[mi]
-            if (m2.name in ('op_Equality','op_Inequality') and getattr(self,'_parked_getter_values',None) and ins.is_call_near):
-                from il2cpp.saved_ref import tested_string_operator
-                short=tested_string_operator(self,ins,mi,args,gpr_exprs)
             if m2.is_static and m2.name.startswith('get_') and m2.param_count == 0:
                 short = '%s.%s' % (name.rsplit('.', 1)[0], m2.name[4:])
             # fix 137: a static property setter is an assignment
@@ -3852,47 +3669,6 @@ class _CallsMixin:
                 args = args[:mx2]
             self.ind_slot = None
         call = short if short is not None else '%s(%s)' % (name, ', '.join(args))
-        if void_action is not None and mi == void_action[1]:
-            call += ' /* shared implementation */'
-        if mi is None and target and short is None and name == 'sub_%x' % target:
-            getter = static_getter(self, target, gpr_exprs, xmm_exprs)
-            if getter:
-                member, rty = getter
-                call = acc_get(member)
-                shared_rty = True  # snapshot this static read at the native call site
-        base_action = (shared_base_action(self, ins, gpr_exprs, xmm_exprs) if
-                       mi is None and short is None and target and '/*shared body,' in name else None)
-        if base_action:
-            self.emit(ins.ip, base_action + ';', asm)
-            return
-        if awaiter and mi is None and short is None and '/*shared body,' in name:
-            member, rty = awaiter
-            call, shared_rty = acc_get(member), True
-        elif yielded and mi is None and short is None and '/*shared body,' in name:
-            call, rty = yielded
-            shared_rty = True
-        elif shared_rty and short is None and '/*shared body,' in name:
-            # Keep the original unresolved-call evaluation and result binding.
-            # Only the spelling changes, with no claim about MethodDef identity.
-            call = (decrement_read(self, ins, gpr_exprs) or material_read(self, ins, gpr_exprs) or reparent_call(self, ins, args, gpr_exprs, xmm_exprs) or
-                    shared_icall(self, target, args, gpr_exprs) or
-                    shared_getter(self, target, args, gpr_exprs, xmm_exprs) or
-                    shared_coroutine(self, target, args, gpr_exprs, xmm_exprs) or call)
-        elif mi is None and target and short is None and '/*shared body,' in name:
-            module = module_getter(self, ins, gpr_exprs, xmm_exprs, biased_frame=getattr(self,'_array_module_frames',{}).get(ins.ip))
-            if module is not None:
-                call, rty = module
-                shared_rty = True
-            field = None if module else shared_field_read(self, target, gpr_exprs, xmm_exprs)
-            if field is not None:
-                # Bind the loaded reference at the call just like a shared
-                # consensus result. No managed MethodDef has been selected.
-                call, rty = field
-                # The field can change during an intervening managed call.
-                # Protect this native snapshot from member-read CSE until
-                # final rendering, like an ordinary resolved getter.
-                call = acc_get(call)
-                shared_rty = True
         # conversion-operator twins (Decimal.op_Explicit x4...): decls
         # render as `explicit/implicit operator`, so a `T.op_X(a)` call
         # names a member that no longer exists. Recast `(R)(a)` for the
@@ -3902,14 +3678,7 @@ class _CallsMixin:
         # call spellings keep rendering.
         _m2c = self.meta.methods[mi] \
             if mi is not None and 0 <= mi < len(self.meta.methods) else None
-        from il2cpp.truth_operator import truth_owner,truth_cast
-        owner=truth_owner(self.il,_m2c) if _m2c and _m2c.name=='op_Implicit' and len(args)==1 else None
-        if owner:
-            call=truth_cast(owner,'null' if args[0]=='0' else args[0])
-            origin=getattr(self,'_lookup_conversions',{}).get(ins.ip)
-            if origin is not None and gpr_exprs[0] is not None and self._material_values.get(origin) is gpr_exprs[0]:
-                call=acc_get(call);shared_rty=True
-        elif _m2c is not None and _m2c.name in ('op_Explicit', 'op_Implicit') \
+        if _m2c is not None and _m2c.name in ('op_Explicit', 'op_Implicit') \
                 and _m2c.is_static and '.' not in _m2c.name and _m2c.generic_container == -1 \
                 and len(args) == 1 and args[0] not in ('_', '?', '') and rty is not None:
             try:
@@ -3934,7 +3703,6 @@ class _CallsMixin:
                     args = args[:mx]
             call = '/*vtable slot %s*/ %s(%s)' % (
                 vt_slot, recv0.text if recv0 else '?', ', '.join(args))
-        saved_dispatch=self.vt_recv
         self.vt_recv_slot = None
         self.vt_recv = None
 
@@ -3942,13 +3710,6 @@ class _CallsMixin:
             te = self.il._type_enum(rty)
             if te == 0x01:
                 self.emit(ins.ip, call + ';', asm)
-                terminal=getattr(self,'_terminal_virtuals',{}).get(ins.ip)
-                if (terminal and mi==terminal[0] and saved_dispatch is gpr_exprs[0] and saved_dispatch is not None and
-                        self.rsp_delta==-terminal[2] and (not terminal[3] or
-                        self._lookup_field_values.get(terminal[3][-1][0]) is saved_dispatch)):
-                    # Edge-local byte fact, not the native store or its
-                    # addressable home. Do not change shared named-slot maps.
-                    self.regs.pop('!mem:%d:8'%(self.rsp_delta+terminal[1]),None)
                 if mi is not None and m2.name == '.ctor' and not m2.is_static \
                         and hasattr(self.il, '_sf_field_size'):
                     re0 = arg_exprs[0] if arg_exprs else None
@@ -3981,70 +3742,17 @@ class _CallsMixin:
                         self._stack_store(off, sz, Expr(slot, (m2.declaring, 0x11 << 16), 'obj'))
                         self.slot_types[slot] = (m2.declaring, 0x11 << 16)
                 return
-            action=getattr(self,'_terminal_actions',{}).get(ins.ip)
-            if action is not None:
-                from il2cpp.terminal_effect import terminal_statement
-                if terminal_statement(self,action,mi,call,gpr_exprs[0]):return
             dstreg = self._return_value_register(rty)
             isf = dstreg == 'XMM0'
             result = Expr(call, rty,
                           'obj' if te >= 0x10 else ('float' if isf else 'int'))
             self.regs[dstreg] = result
-            if lookup and self.il._closed_type_key(rty) == self.il._closed_type_key(lookup[2]):
-                if ordinary:result.text=acc_get(result.text)  # an effectful call, even when its spelling ends in >()
-                self._bind(result)
-                # A consumer accepting Object does not widen the closed result.
-                self._type_hints.setdefault(result.text,rty)
-                self._material_values[ins.ip] = result
-                if lookup[4]:
-                    self.emit(ins.ip,'if (%s is null) { throw new System.NullReferenceException(); }' % result.text,None)
-                return
-            if mi is not None and getattr(self,'_saved_references',{}).get(ins.ip)==('getter',mi):
-                from il2cpp.saved_ref import capture_saved_reference
-                if capture_saved_reference(self,ins,mi,gpr_exprs[0],result,saved_dispatch):return
-            if mi is not None and getattr(self,'_single_array_counts',{}).get(ins.ip)==mi:
-                self._bind(result)
-                return
-            if mi is not None and getattr(self, '_module_reads', {}).get(ins.ip) == mi:
-                # The generated client may render a size several times. The
-                # module getter and its scalar property each ran only once.
-                if not call.startswith('__accget('):
-                    result.text = acc_get(call)
-                self._bind(result)
-                if getattr(self, '_sample_call_sites', {}).get(ins.ip) == mi:
-                    self._sample_call_values[ins.ip] = result
-                return
-            binding = getattr(self, '_hierarchy_bindings', {}).get(ins.ip)
-            if binding and (binding == ('method',mi) or (binding == ('parent',target) and call.endswith(' /* shared getter */'))):
-                # A call-shaped RHS keeps this native snapshot distinct from
-                # a second property access across a hierarchy-changing call.
-                if binding[0] == 'method' and not call.startswith('__accget('):
-                    result.text = acc_get(call)
-                self._bind(result)
-                # A use as Instantiate<T>'s original does not turn the
-                # GameObject returned by the getter into an open T.
-                self._type_hints.setdefault(result.text, rty)
-                self._hierarchy_values[ins.ip] = result
-                return
-            if isf and mi is not None and te in (0x0c, 0x0d):
-                saved = getattr(self, '_saved_fp_consumers', {}).get(ins.ip)
-                if saved is not None:
-                    consumer, reg = saved
-                    if shared_field_read(self, consumer, [dict.get(self.regs, reg)], ()) is not None:
-                        # Evaluate the producer now. Both the nonvolatile copy
-                        # and stale XMM0 will refer to this same local. Thus the
-                        # field read need not drop or duplicate a deferred call.
-                        self._bind(result)
-                        return
             # An unresolved shared call was always materialized at its call
             # instruction.  Keep that ordering guarantee when consensus adds
             # its type: identity/purity is still unknown, and delaying a
             # one-use expression could move the call across visible effects.
-            if shared_rty or bind_long_virtual or array_call:
+            if shared_rty:
                 self._bind(result)
-                if getattr(self,'_module_conversion',None) is not None:
-                    self._converted_setter = self._module_conversion,result
-                    self._module_conversion = None
                 return
             # An interface dispatch result regularly flows through a stack
             # home (the enumerator) and a phi copy; left lazy, the home's
@@ -4061,9 +3769,6 @@ class _CallsMixin:
                 if not base.startswith('get_'):
                     self._bind(result)
                     return
-            if ins.ip in getattr(self,'_saved_references',{}):
-                from il2cpp.saved_ref import capture_saved_reference
-                if capture_saved_reference(self,ins,mi,gpr_exprs[0],result,saved_dispatch):return
             # An ignored non-void result would otherwise vanish: the call
             # runs for effect, so hold it pending and flush a bare statement
             # at the next emit when no use renders it first. Used calls keep

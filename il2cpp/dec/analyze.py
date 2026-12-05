@@ -1,76 +1,14 @@
 from il2cpp.prelude import *  # noqa: F401,F403
-if HAVE_ICED:
-    from iced_x86 import RegisterExt
 from il2cpp.cfg import _Sink, _TEMP_RX
 from il2cpp.common import csharp_type_name
-from il2cpp.boolmask import enum_mask
-from il2cpp.expr import Expr, _BARE_TOKEN_RX, _INT_TY, _R8_TY, _mentions, _merge_arr_proof, _recv_fold, _recv_shaped, acc_get
+from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R8_TY, _mentions, _merge_arr_proof, _recv_fold, _recv_shaped
 from il2cpp.expr import _tile_proof_for as _dry_tile_proof
 from il2cpp.text import imm_of, reg_name
-from il2cpp.x64 import ARG_REGS, GPRS, VOLATILE, flag_cond
-from il2cpp.shared_field import nested_field_tail, saved_fp_consumers
-from il2cpp.shared_action import shared_action_tail
-from il2cpp.shared_coroutine import coroutine_null_test, shared_coroutine
-from il2cpp.sret_copy import copied_sret_before_getter
-from il2cpp.simd_getter import keep_scalars, snapshot_plans
-from il2cpp.simd_return import capture_return, emit_return, return_plans
-from il2cpp.ref_vectors import fold_ref_vectors
-from il2cpp.vector_field_copy import copy_via_getter, vector_field_getter
-from il2cpp.decrement_getter import decrement_body
-from il2cpp.module_getter import signed_module_slots
-from il2cpp.module_curve import emit_update, fixed_frame, fold_update, probed_frame
-from il2cpp.converted_module import conversion_uses
-from il2cpp.copied_getter import array_fill_sites, mixed_copy_stores, write_snapshot
-from il2cpp.curve_join import joined_updates
-from il2cpp.curve_bridge import prefixes_before_join
-from il2cpp.reparent import bind_array_operand, hierarchy_sites
-from il2cpp.aggregate_apply import application_sites, application_step
-from il2cpp.material_setter import assignment as material_assignment, material_sites, snapshot as material_snapshot
-from il2cpp.inline_task import inline_tasks, emit_kickoff
-from il2cpp.joined_sret import joined_srets, copied_argument
-from il2cpp.indexed_binary import binary_sites, binary_use, echo_at, store_value, unary_argument
-from il2cpp.checked_element import element_sites,element_step
-from il2cpp.parent_lookup import parent_lookup_sites
-from il2cpp.closed_lookup import closed_lookup_sites
-from il2cpp.scalar_snapshot import scalar_sites,capture_field
+from il2cpp.x64 import ARG_REGS, GPRS, flag_cond
 
 class _AnalyzeMixin:
     def _analyze(self, m, td, blocks, bmap):
         L = self.L
-        L._saved_fp_consumers = saved_fp_consumers(blocks)
-        from il2cpp.saved_ref import saved_references,parked_properties
-        L._saved_references=saved_references(L,blocks)
-        L._saved_references.update(parked_properties(L,m,blocks,self._pad_bids))
-        from il2cpp.array_header import header_sites
-        headers,header_calls=header_sites(L,m,blocks,self._pad_bids)
-        L._saved_references.update(header_calls)
-        from il2cpp.array_member import checked_ref_elements
-        checked_ref_loads=checked_ref_elements(L,m,blocks,self._pad_bids)
-        from il2cpp.indexed_lookup import fixed_lookup_elements
-        checked_ref_loads.update(fixed_lookup_elements(L,m,td,blocks,self._pad_bids))
-        scalar_fields,scalar_getters=scalar_sites(L,m,td,blocks,self._pad_bids)
-        from il2cpp.parked_scalar_pair import scalar_pairs
-        paired_fields, paired_calls = scalar_pairs(L, m, td, blocks, self._pad_bids)
-        scalar_fields.update(paired_fields)
-        scalar_getters.update(paired_calls)
-        from il2cpp.accessor_chain import reacquired_accessors
-        chain_fields,chain_getters=reacquired_accessors(L,m,td,blocks,self._pad_bids)
-        scalar_fields.update(chain_fields);scalar_getters.update(chain_getters)
-        from il2cpp.sret_value import copied_values,bind_value
-        paired_fields,value_loads=copied_values(L,m,td,blocks,self._pad_bids)
-        for ip,row in paired_fields.items():scalar_fields.setdefault(ip,row)
-        from il2cpp.field_remainder import field_divisions,division_step
-        divisions=field_divisions(L,m,blocks,self._pad_bids)
-        from il2cpp.boxed_quotient import boxed_divisions, apply_division
-        boxed = boxed_divisions(L, m, blocks, self._pad_bids)
-        from il2cpp.dispatch_fields import dispatch_fields,bind_dispatch_field
-        dispatch_reads=dispatch_fields(L,m,blocks,self._pad_bids)
-        from il2cpp.packed_call import packed_calls,apply_packed_call
-        packed_sites=packed_calls(L,m,td,blocks,self._pad_bids)
-        from il2cpp.toggle import toggle_sites,bind_toggle
-        toggles=toggle_sites(L,m,blocks,self._pad_bids,dispatch_reads)
-        vector_getter = vector_field_getter(L,m) if len(blocks)==1 and len(blocks[0].insns)==6 and not self._pad_bids else None
-        dec_getter = decrement_body(L,m) if len(blocks)==1 and len(blocks[0].insns)==3 and not self._pad_bids else None
         # _rpo appends the unreachable tail (the EH pads, entered only by the
         # exception dispatcher) after the reachable order, so they lift too
         rpo = self._rpo(blocks)
@@ -79,162 +17,13 @@ class _AnalyzeMixin:
         # CFG (reachable-from-the-declaration check); blocks[bid] and
         # Block.bid line up by construction
         L._blocks = blocks
-        element_plans=element_sites(L,m,blocks,self._pad_bids)
-        result_homes,result_copies,L._joined_getters=joined_srets(L,m,blocks,self._pad_bids)
-        kickoffs,owner_loads,task_getters,task_zeroes = inline_tasks(L,m,td,blocks,self.eh)
-        kickoff_values = {}
-        L._array_module_frames = {}
-        L._single_array_allocs, L._single_array_counts = array_fill_sites(L, blocks, self._pad_bids,m)
-        applications,fresh_app,parked_counts=application_sites(L,m,blocks,self._pad_bids)
-        from il2cpp.forked_index import forked_indices
-        applications.update(forked_indices(L,m,blocks,self._pad_bids,scalar_getters))
-        from il2cpp.inline_static_guard import checked_statics
-        for ip,action in checked_statics(L,m,blocks,self._pad_bids).items():applications.setdefault(ip,action)
-        L._single_array_counts.update(parked_counts);app_values={}
-        L._signed_module_slots = signed_module_slots(L, blocks)
-        module_frame = probed_frame(L, m, blocks, self._pad_bids)
-        L._converted_modules = conversion_uses(L,blocks,fixed_frame(L,m,blocks,self._pad_bids,immediate=True))
-        L._module_tail_insns = None
-        curve_arms, curve_joins = joined_updates(L, m, td, blocks, module_frame)
-        curve_prefixes, curve_refs = prefixes_before_join(L, m, td, blocks, module_frame, curve_arms)
-        L._hierarchy_bindings, L._reparent_sites = hierarchy_sites(L, m, blocks, self._pad_bids)
-        L._parent_lookup_sites,L._parent_lookup_windows = parent_lookup_sites(L.il,blocks,self._pad_bids)
-        (L._component_lookups,L._material_sites,L._material_captures,L._material_reads) = material_sites(L,m,blocks,self._pad_bids)
-        L._component_lookups.update(L._parent_lookup_sites)
-        L._ordinary_lookups=set()
-        lookup_producers={};L._lookup_conversions={};field_inputs={};L._lookup_field_origins={};previous_inputs={};virtuals={}
-        L._previous_lookup={}
-        for ip,lookup in closed_lookup_sites(L,m,blocks,self._pad_bids,producers=lookup_producers,conversions=L._lookup_conversions,element_loads=checked_ref_loads,field_inputs=field_inputs,previous_inputs=previous_inputs,virtuals=virtuals).items():
-            if ip not in L._component_lookups:
-                if ip in field_inputs:
-                    load,row=field_inputs[ip]
-                    if load in self.skip_ips or scalar_fields.get(load,row)!=row:continue
-                    scalar_fields[load]=row;L._lookup_field_origins[ip]=load
-                L._component_lookups[ip]=lookup;L._ordinary_lookups.add(ip)
-                if ip in previous_inputs:L._previous_lookup[ip]=previous_inputs[ip]
-        from il2cpp.virtual_edges import terminal_homes
-        from il2cpp.inherited_guard import inherited_guards
-        for ip,row in inherited_guards(L,m,blocks,self._pad_bids,virtuals).items():
-            if ip not in applications:scalar_fields.setdefault(ip,row)
-        L._terminal_virtuals=terminal_homes(L,m,blocks,self._pad_bids,virtuals)
-        nested_fields={}
-        for _,_,_,fields in L._terminal_virtuals.values():
-            prev=None
-            if any(ip in self.skip_ips for ip,_,_ in fields):continue
-            for ip,name,ty in fields:
-                if prev is None:scalar_fields[ip]=('this.'+name,ty)
-                else:nested_fields[ip]=(prev,name,ty)
-                prev=ip
-        L._snapshot_srets, packed_loads, snapshot_getters = snapshot_plans(L, td, blocks, self._pad_bids)
-        for site,_ in element_plans.values():L._snapshot_srets.update((*site.getters,site.rotate))
-        from il2cpp.echo_field import echo_stores, emit_copy
-        echo_fields = echo_stores(L, m, td, blocks, self._pad_bids)
-        L._snapshot_srets.update(plan[0] for plan in echo_fields.values())
-        from il2cpp.split_field import split_field_sites, split_step
-        split_fields=split_field_sites(L,m,td,blocks,self._pad_bids)
-        L._snapshot_srets.update(plan[1] for plan in split_fields.values() if plan[0]=='first')
-        binary_reads,binary_stores,binary_uses=binary_sites(L,m,blocks,self._pad_bids)
-        L._snapshot_srets.update(binary_reads.values());L._snapshot_srets.update(v[0] for v in binary_uses.values())
-        binary_values={}
-        packs, extra_srets = return_plans(L, m, blocks, self._pad_bids, snapshot_getters)
-        L._snapshot_srets.update(extra_srets)
-        from il2cpp.scaled_projection import project_sites,project_result
-        projections=project_sites(L,m,td,blocks,self._pad_bids)
-        L._snapshot_srets.update(p[0] for p in projections.values())
-        L._snapshot_srets.update(fresh_app)
-        from il2cpp.saved_binary import binary_arguments,save_echo,call_binary
-        saved_reads,saved_calls=binary_arguments(L,m,blocks,self._pad_bids);saved_values={}
-        L._snapshot_srets.update(ip for ip,ty,home in saved_reads.values())
-        L._ref_array_pads = self._pad_bids
-        from il2cpp.low_byte_test import mask_sites, predicate
-        masks, mask_calls = mask_sites(L, m, blocks, self._pad_bids)
-        from il2cpp.scalar_ratio import ratio_sites, ratio_step
-        ratios, ratio_calls = ratio_sites(L, m, td, blocks, self._pad_bids)
-        from il2cpp.terminal_effect import terminal_effects
-        terminal_actions = terminal_effects(L, m, td, blocks, self._pad_bids)
-        from il2cpp.unsigned_field import field_bounds, sample_bound
-        bounds = field_bounds(L, m, td, blocks, self._pad_bids)
-        from il2cpp.sampled_return import sampled_returns
-        output_samples = sampled_returns(L, m, td, blocks, self._pad_bids)
-        from il2cpp.saved_decision import decision_sites,apply_decision,continue_decision
-        decisions,decision_calls=decision_sites(L,m,td,blocks,self._pad_bids)
-        from il2cpp.null_argument import null_sites
-        arg_nulls=null_sites(L,m,blocks,self._pad_bids)
-        from il2cpp.saved_float_flags import comparison_sites,save_comparison
-        float_flags=comparison_sites(L,m,td,blocks,self._pad_bids)
-        from il2cpp.cas_retry import retry_sites
-        retries = retry_sites(L,m,td,blocks,self._pad_bids)
-        from il2cpp.string_ratio import string_ratios,string_score
-        string_scores,metric_calls=string_ratios(L,m,td,blocks,self._pad_bids)
-        from il2cpp.joined_barrier import joined_marks,store_witness
-        marks,mark_calls,mark_writes=joined_marks(L,m,td,blocks,self._pad_bids)
-        mark_values=set()
-        from il2cpp.reference_cells import ref_loads,read_cell
-        cells=ref_loads(L,m,td,blocks,self._pad_bids)
-        from il2cpp.string_length_bound import bound_sites,difference_sites
-        length_bounds=bound_sites(L,m,blocks,self._pad_bids)
-        length_differences=difference_sites(L,m,blocks,length_bounds)
-        from il2cpp.two_lane_scale import operand_samples
-        scale_operands,shared_divisors=operand_samples(L,m,td,blocks,self._pad_bids)
-        from il2cpp.parked_destination import destination_reads
-        parked_destinations=destination_reads(L,m,td,blocks,self._pad_bids)
-        from il2cpp.guarded_ref_alias import compared_fields
-        alias_reads=compared_fields(L,m,td,blocks,self._pad_bids)
-        from il2cpp.sampled_vector_math import vector_polls,unordered_component
-        vector_scales,component_bounds=vector_polls(L,m,td,blocks,self._pad_bids)
-        for ip,row in vector_scales.items():
-            if ip not in self.skip_ips and ip not in applications and ip not in dispatch_reads:scalar_fields.setdefault(ip,row)
-        from il2cpp.buffered_dispatch import buffered_receivers
-        buffered_fields=buffered_receivers(L,m,td,blocks,self._pad_bids)
-        if not any(ip in self.skip_ips or ip in applications or ip in owner_loads or ip in dispatch_reads or ip in nested_fields or ip in scalar_fields for ip in buffered_fields):
-            scalar_fields.update(buffered_fields)
-        from il2cpp.sampled_membership import membership_samples
-        map_fields,map_calls=membership_samples(L,m,td,blocks,self._pad_bids)
-        if not any(ip in self.skip_ips or ip in applications or ip in dispatch_reads or ip in owner_loads or ip in nested_fields or scalar_fields.get(ip,row)!=row for ip,row in map_fields.items()):
-            scalar_fields.update(map_fields);scalar_getters.update(map_calls)
         m_returns = self._returns_value(m)
         self.phi_pre = {}
         L._phi_bytes = {}
         L._aggregate_phi_sources = {}
         L._aggregate_phi_types = {}
 
-        from il2cpp.sampled_element import sampled_elements
-        sampled_fields = sampled_elements(L, m, td, blocks, self._pad_bids)
-        if all(ip not in scalar_fields and ip not in owner_loads and ip not in dispatch_reads and
-               ip not in applications and ip not in self.skip_ips and ip not in nested_fields for ip in sampled_fields):
-            dispatch_reads.update(sampled_fields)
-
-        from il2cpp.truth_element import checked_elements, park_element
-        truth_fields, truth_reads = checked_elements(L,m,td,blocks,self._pad_bids)
-        from il2cpp.parked_array_loop import parked_arrays
-        truth_fields.update(parked_arrays(L,m,td,blocks,self._pad_bids))
-        if any(ip in applications or ip in dispatch_reads or ip in scalar_fields or ip in owner_loads or
-               ip in nested_fields or ip in self.skip_ips for ip in (*truth_fields,*truth_reads)):
-            truth_reads = {}
-        else:
-            for ip,(field,ty,kind) in truth_fields.items():
-                load=next(i for b in blocks for i in b.insns if i.ip==ip)
-                applications[ip]=('field_value',(field,ty),reg_name(load.op0_register),kind)
-        from il2cpp.precall_addend import addend_sites
-        old_fields,old_calls=addend_sites(L,m,td,blocks,self._pad_bids)
-        if (not set(old_fields).intersection(self.skip_ips) and
-                not any(ip in scalar_fields or ip in applications or ip in dispatch_reads or ip in owner_loads or ip in nested_fields for ip in old_fields) and
-                not any(ip in self.skip_ips or ip in scalar_getters and scalar_getters[ip]!=mi for ip,mi in old_calls.items())):
-            scalar_fields.update(old_fields);scalar_getters.update(old_calls)
-        replaced_selects = set()
-        checked_selects = getattr(self, '_checked_selects', {})
-        capture = getattr(self, '_captured_receiver', None)
-
         def fresh_regs(counting):
-            L._lookup_field_values={}
-            L._checked_element_getters={}
-            binary_values.clear()
-            kickoff_values.clear()
-            L._ref_array_loads = dict(checked_ref_loads)
-            L._snapshot_ref_elements = checked_ref_loads.keys()
-            app_values.clear()
-            L._ref_array_elements = set()
-            replaced_selects.clear()
             # pass 1 never counts uses (dry), so it runs on a plain dict:
             # the counting dispatch is a measurable share of total runtime
             L.regs = L._new_regs() if counting else {}
@@ -254,26 +43,6 @@ class _AnalyzeMixin:
                 e._unk = True         # fix 58: never written yet
                 L.regs[r] = e
             L._setup_entry(m, td)
-            L._parked_getter_values=set()
-            L._terminal_actions=terminal_actions
-            L._length_bounds=length_bounds
-            L._length_differences=length_differences
-            L._cas_retry_sites = retries
-            L._arg_nulls=arg_nulls
-            L._decision_calls=decision_calls
-            L._sample_call_sites = dict(mask_calls)
-            L._sample_call_sites.update(ratio_calls)
-            L._sample_call_sites.update(mark_calls)
-            mark_values.clear()
-            L._sample_call_sites.update(metric_calls)
-            L._sample_call_values = {}
-            L._module_reads.update(L._sample_call_sites)
-            L._module_reads.update(output_samples)
-            L._module_reads.update(scalar_getters)
-            L._module_reads.update(parked_destinations)
-            L._scale_operands=scale_operands
-            L._module_reads.update(shared_divisors)
-            L._module_reads.update(lookup_producers)
 
         FLAGS = '!flags'
 
@@ -309,30 +78,13 @@ class _AnalyzeMixin:
         jcc_fallthrough_flags = {}
 
         def exec_block(b, dry):
-            division_values={}
-            decision_values={}
-            split_values={}
-            ratio_values={}
-            element_plan=element_plans.get(b.bid);element_values={}
             L.out = _Sink(b)
             L.dry = dry
             L._jcc_flags = None
-            copied_until = -1
-            mask_condition = None
-            field_bound = None
-            saved_compare = None
-            receiver_stores = {}
-            joined_echo = None
-            finish_spill = None
-            unary_store = None
-            packed_homes = {}
-            packed_return = {}
             carried = jcc_fallthrough_flags.get(b.bid)
             if carried is not None:
                 L.flags, L._flags_mn = carried
-            for idx, ins in enumerate(b.insns):
-                if ins.ip in result_homes:
-                    ins=ins.copy();ins.memory_displacement=result_homes[ins.ip]
+            for ins in b.insns:
                 # the branch/return/jmp handlers below render at THIS
                 # instruction's ip but run here, not through L._insn;
                 # without this their note_use counts under the previous
@@ -343,214 +95,9 @@ class _AnalyzeMixin:
                     e = L.regs.get(b.switch_idx_reg)
                     if e is not None and e.text and len(e.text) < 160:
                         b.switch_idx = e.text
-                if idx <= copied_until or ins.ip in self.skip_ips or ins.ip in replaced_selects:
-                    continue
-                if capture and ins.ip in capture[:2]:
-                    # The EH continuation's register file isn't the parent's.
-                    # Both RDI definitions carry the *same local*, initialized
-                    # at the native field read. Never inline a later field read
-                    # across the intervening calls or into the iterator factory.
-                    if ins.ip == capture[0]:
-                        L.emit(ins.ip, 'var %s = %s;' % (snapshot, acc_get('this.<>4__this')), None)
-                    L.regs['RDI'] = Expr(snapshot, capture[2], 'obj')
+                if ins.ip in self.skip_ips:
                     continue
                 mn = ins.mnemonic
-                if ins.ip in decisions and apply_decision(L,ins.ip,decisions[ins.ip],decision_values,self.skip_ips | replaced_selects):continue
-                if ins.ip in decision_values and continue_decision(L,ins,decision_values[ins.ip]):continue
-                if ins.ip in ratios and ratio_step(L,ins,ratios[ins.ip],ratio_values):continue
-                if ins.ip in projections and project_result(L,ins,projections[ins.ip]):
-                    copied_until=idx+5
-                    continue
-                if ins.ip in string_scores and string_score(L,ins,string_scores[ins.ip]):
-                    copied_until=idx+11
-                    continue
-                if ins.ip in marks and all(ip in mark_values for ip in marks[ins.ip]):
-                    L.emit(ins.ip,'return;',None)
-                    continue
-                if ins.ip in cells:
-                    read_cell(L,ins,cells[ins.ip]);continue
-                if ins.ip in boxed and apply_division(L, boxed[ins.ip]):
-                    copied_until = idx + 6
-                    continue
-                if ins.ip in split_fields and split_step(L,ins,split_fields[ins.ip],split_values):continue
-                if ins.ip in echo_fields and emit_copy(L, ins, echo_fields[ins.ip]):continue
-                if ins.ip in saved_reads:save_echo(L,saved_reads[ins.ip],saved_values)
-                if ins.ip in saved_calls and call_binary(L,ins,saved_calls[ins.ip],saved_values):continue
-                if ins.ip in value_loads and ins.ip not in packed_loads and bind_value(L,ins,value_loads[ins.ip]):continue
-                if ins.ip in packed_sites and apply_packed_call(L,ins.ip,packed_sites[ins.ip]):
-                    copied_until=idx+packed_sites[ins.ip][0]-1;continue
-                if ins.ip in toggles and bind_toggle(L,ins,b.insns[idx+3],toggles[ins.ip]):
-                    copied_until=idx+3;continue
-                # A specialized async kickoff needs the same owner local in
-                # its per-pass identity map. Let that producer bind the load.
-                if ins.ip in dispatch_reads and ins.ip not in owner_loads and ins.ip not in scalar_fields:
-                    bind_dispatch_field(L,ins,dispatch_reads[ins.ip])
-                    L._lookup_field_values[ins.ip]=dict.get(L.regs,reg_name(ins.op0_register));continue
-                if ins.ip in alias_reads:
-                    r,expected,origin,member,ty=alias_reads[ins.ip];value=dict.get(L.regs,r)
-                    if (value and not value._unk and value.text==expected and (not origin or L.il._closed_type_key(value.ty)==L.il._closed_type_key(origin))):
-                        capture_field(L,ins,(expected+'.'+member,ty));continue
-                if ins.ip in nested_fields:
-                    source,name,ty=nested_fields[ins.ip];base=dict.get(L.regs,reg_name(ins.memory_base))
-                    if base and base is L._lookup_field_values.get(source):
-                        capture_field(L,ins,(base.text+'.'+name,ty));L._lookup_field_values[ins.ip]=dict.get(L.regs,reg_name(ins.op0_register));continue
-                if ins.ip in divisions and division_step(L,ins,divisions[ins.ip],division_values):continue
-                if ins.ip in headers:
-                    array=dict.get(L.regs,'RAX')
-                    if array is not None and L._captured_arrays.get(headers[ins.ip]) is array:
-                        L.flags=(Expr(array.text+'.LongLength',(0,0x0a<<16),'int'),Expr('0',None,'int'))
-                        L._flags_mn=Mnemonic.CMP
-                        continue
-                if ins.ip in scalar_fields and ins.ip not in owner_loads:
-                    capture_field(L,ins,scalar_fields[ins.ip])
-                    L._lookup_field_values[ins.ip]=dict.get(L.regs,reg_name(ins.op0_register));continue
-                if element_plan and element_step(L,element_plan,element_values,ins):continue
-                if mn==Mnemonic.XOR and idx and b.insns[idx-1].mnemonic==Mnemonic.CALL:
-                    unary_store=unary_argument(L,b.insns,idx)
-                if unary_store and ins.ip==unary_store[0]:
-                    _,off,value=unary_store;store_value(L,ins.ip,off,value)
-                    arg=Expr('&'+value.text,value.ty,'ptr');arg._stack_offset=L.rsp_delta+off
-                    L.regs['RDX']=arg;unary_store=None;copied_until=idx+1
-                    continue
-                if ins.ip in binary_reads:
-                    origin=binary_reads[ins.ip];value=echo_at(L,origin)
-                    if value:binary_values[origin]=value
-                if ins.ip in binary_stores:
-                    end,src,off=binary_stores[ins.ip]
-                    if src in binary_values:
-                        finish_spill=end,off,binary_values[src]
-                        continue
-                if finish_spill and ins.ip==finish_spill[0]:
-                    store_value(L,ins.ip,*finish_spill[1:]);finish_spill=None
-                    continue
-                if ins.ip in binary_uses and binary_use(L,ins,binary_uses[ins.ip],binary_values):
-                    copied_until=idx+7
-                    continue
-                if ins.ip in result_copies:
-                    echo=dict.get(L.regs,'RAX')
-                    if (echo and echo.kind=='ptr' and re.fullmatch(r'&t\d+',echo.text) and
-                            L.il._closed_type_key(echo.ty)==result_copies[ins.ip] and L.slot_types.get(echo.text[1:])==echo.ty):joined_echo=echo
-                if idx==5 and joined_echo is not None:
-                    copied_argument(L,ins,joined_echo);copied_until=idx+1
-                    continue
-                if ins.ip in task_zeroes:continue
-                if ins.ip in task_getters:
-                    member,ty=task_getters[ins.ip];name=L.new_var();L._var_types[name]=ty
-                    L.emit(ins.ip,'var %s = %s;'%(name,acc_get(member)),None)
-                    for r in (*VOLATILE,*('XMM%d'%n for n in range(6))):L.regs.pop(r,None)
-                    value=Expr(name,ty,'obj');L.regs['RAX']=value;kickoff_values[ins.ip]=value
-                    L.flags=None;L._fresh_unknowns();continue
-                if ins.ip in owner_loads:
-                    (field,ty),dst=owner_loads[ins.ip];base=dict.get(L.regs,reg_name(ins.memory_base))
-                    if base and not base._unk and base.text=='this' and base.ty and base.ty[0]==td.index:
-                        name=L.new_var();L._var_types[name]=ty
-                        L.emit(ins.ip,'var %s = %s;'%(name,acc_get(field)),None)
-                        value=Expr(name,ty,'obj');L.regs[dst]=value;kickoff_values[ins.ip]=value
-                        if scalar_fields.get(ins.ip)==(field,ty) or dispatch_reads.get(ins.ip)==(field,ty,'obj'):
-                            L._lookup_field_values[ins.ip]=value
-                        continue
-                if ins.ip in kickoffs:
-                    end=emit_kickoff(L,ins.ip,kickoffs[ins.ip],kickoff_values)
-                    if end is not None:
-                        copied_until=end
-                        continue
-                if ins.ip in truth_reads and park_element(L,ins,truth_reads[ins.ip],app_values):continue
-                if ins.ip in applications and application_step(L,ins,applications[ins.ip],app_values):continue
-                if vector_getter or dec_getter:
-                    if mn == Mnemonic.RET:
-                        b.term=('ret',); b.ret=dec_getter or vector_getter[0]
-                    continue
-                if idx==0 and mn==Mnemonic.MOVSD and not self._pad_bids and copy_via_getter(L,b):
-                    copied_until=3
-                    continue
-                if ins.ip in L._material_captures and material_snapshot(L,ins):
-                    continue
-                if ins.ip in L._material_sites:
-                    stmt = material_assignment(L,ins)
-                    if stmt is not None:
-                        L.emit(ins.ip,stmt + (' return;' if mn == Mnemonic.JMP else ''),None)
-                        for r in (*VOLATILE, *('XMM%d'%n for n in range(6))):
-                            L.regs.pop(r,None)
-                        L.flags = None; L._fresh_unknowns()
-                        continue
-                if mn == Mnemonic.MOVUPS and idx and b.insns[idx-1].mnemonic == Mnemonic.CALL:
-                    receiver_stores = mixed_copy_stores(L,b.insns,idx)
-                if ins.ip in receiver_stores:
-                    write_snapshot(L,ins,receiver_stores[ins.ip])
-                    continue
-                if ins.ip in curve_refs:
-                    (field, ty), dst = curve_refs[ins.ip]
-                    name = L.new_var(); L._var_types[name] = ty
-                    L.emit(ins.ip,'var %s = %s;' % (name,acc_get(field)),None)
-                    L.regs[reg_name(dst)] = Expr(name,ty,'obj')
-                    continue
-                if ins.ip in curve_arms:
-                    arm = curve_arms[ins.ip]
-                    copied_until = arm.last
-                    emit_update(L, ins, arm.plan, arm.member, arm.edit, arm.setter)
-                    continue
-                if ins.ip in curve_joins:
-                    copied_until = curve_joins[ins.ip]
-                    continue
-                if module_frame and mn == Mnemonic.CALL:
-                    end = fold_update(L, b, idx, module_frame, curve_prefixes.get(ins.ip))
-                    if end is not None:
-                        copied_until = end
-                        continue
-                if ins.ip in packs:
-                    store, regs, fields, origin = packs[ins.ip]
-                    witness = L._scratch_getter_lanes
-                    values = capture_return(L, regs) if witness and witness[0] == origin else None
-                    if values is not None:
-                        packed_return[store] = fields, values
-                if ins.ip in packed_return and emit_return(L, ins, *packed_return[ins.ip]):
-                    continue
-                if mn == Mnemonic.XOR and ins.op0_register == IReg.R8D and not self._pad_bids:
-                    end_copy = fold_ref_vectors(L, b.insns, idx)
-                    if end_copy is not None:
-                        copied_until = end_copy
-                        continue
-                if ins.ip in packed_loads:
-                    producer = packed_loads[ins.ip]
-                    echo = dict.get(L.regs, 'RAX')
-                    # Each load must take its own materialized result, even
-                    # when both calls reuse the same physical return buffer.
-                    if (echo and getattr(L, '_last_sret', None) == (producer, echo) and echo.kind == 'ptr' and
-                            re.fullmatch(r'&t\d+', echo.text) and getattr(echo, '_stack_offset', None) is not None and
-                            L.slot_types.get(echo.text[1:]) == echo.ty):
-                        packed_homes[ins.ip] = echo.text[1:]
-                if mn == Mnemonic.MOVSS and ins.next_ip in snapshot_getters:
-                    _, reads, _ = snapshot_getters[ins.next_ip]
-                    if all(ip in packed_homes for ip in reads) and packed_homes[reads[0]] != packed_homes[reads[1]]:
-                        keep_scalars(L, [i for i in b.insns[:idx] if i.ip > reads[-1]])
-                if ins.ip in snapshot_getters:
-                    getter_ip, reads, (field, ty) = snapshot_getters[ins.ip]
-                    base = dict.get(L.regs, reg_name(ins.memory_base))
-                    if (all(ip in packed_homes for ip in reads) and packed_homes[reads[0]] != packed_homes[reads[1]] and
-                            base and not base._unk and base.text == 'this' and
-                            L.il._closed_type_key(base.ty) == (0x12, td.index, 0)):
-                        name = L.new_var()
-                        L._var_types[name] = ty
-                        L.emit(ins.ip, 'var %s = %s;' % (name, acc_get(field)), None)
-                        L.regs['RCX'] = Expr(name, ty, 'obj')
-                        L._scratch_getter_lanes = getter_ip, tuple(dict.get(L.regs, 'XMM%d'%k) for k in range(4))
-                        continue
-                if mn == Mnemonic.MOVSD and ins.op0_kind == OpKind.MEMORY and not self._pad_bids:
-                    copied = copied_sret_before_getter(L, b, idx)
-                    if copied is not None:
-                        dest, home, (field, ty), getter_ip, lane = copied
-                        L._kill_stale(dest)
-                        L.emit(ins.ip, '%s = %s;' % (dest, home), None)
-                        # The two adjacent stores are complete. Capture the
-                        # following field reload here, after the store and
-                        # before either its null check or the getter.
-                        name = L.new_var()
-                        L._var_types[name] = ty
-                        L.emit(b.insns[idx+2].ip, 'var %s = %s;' % (name, acc_get(field)), None)
-                        L.regs['RCX'] = Expr(name, ty, 'obj')
-                        L._stored_getter_lane = getter_ip, lane
-                        copied_until = idx + 2
-                        continue
                 fc = ins.flow_control
                 if fc == FlowControl.RETURN:
                     rax = L.regs.get('RAX')
@@ -575,31 +122,12 @@ class _AnalyzeMixin:
                             b.ret = '__ret'
                         else:
                             b.ret = rv.text if len(rv.text) < 160 else L._materialize(rv, 160)
-                            b.ret = enum_mask(L, rv, rty, b.ret)
                     else:
                         b.ret = ''
                     continue
                 if fc == FlowControl.CONDITIONAL_BRANCH and ins.op0_kind == OpKind.NEAR_BRANCH64:
                     lhs, rhs = (L.flags or (Expr('?', None, '?'), Expr('?', None, '?')))
                     L._jcc_flags = (L.flags, getattr(L, '_flags_mn', None))
-                    if ins.ip in component_bounds and L._flags_mn in (Mnemonic.COMISS,Mnemonic.UCOMISS):
-                        component=unordered_component(L,component_bounds[ins.ip],lhs,rhs)
-                        if component:
-                            b.cond=component;L.flags=None;continue
-                    if (saved_compare and saved_compare[0]==ins.ip and saved_compare[1] is lhs and saved_compare[2] is rhs
-                            and L._flags_mn in (Mnemonic.COMISS,Mnemonic.UCOMISS)):
-                        b.cond=saved_compare[3]; L.flags=None; continue
-                    if (field_bound and field_bound[0] == ins.ip and L._flags_mn == Mnemonic.CMP and
-                            field_bound[1] is lhs and field_bound[2] is rhs):
-                        b.cond = field_bound[3]
-                        L.flags = None
-                        continue
-                    if (mask_condition and mask_condition[0] == ins.ip and
-                            L._flags_mn == Mnemonic.TEST and mn in (Mnemonic.JE, Mnemonic.JNE)):
-                        _, value, zero = mask_condition
-                        b.cond = '%s %s %s' % (value, '==' if mn == Mnemonic.JE else '!=', zero)
-                        L.flags = None
-                        continue
                     L._note_use(lhs)
                     L._note_use(rhs)
                     next_bid = bmap.get(ins.next_ip)
@@ -612,23 +140,8 @@ class _AnalyzeMixin:
                                 and nb.insns[0].near_branch_target == ins.near_branch_target:
                             jcc_fallthrough_flags[next_bid] = \
                                 ((lhs, rhs), getattr(L, '_flags_mn', None))
-                    retry = L._cas_retry_values.get(ins.ip)
-                    if (retry and retry[0] is lhs and retry[1] is rhs and L._flags_mn==Mnemonic.CMP and
-                            idx and b.insns[idx-1].ip==retry[2] and mn==Mnemonic.JNE):
-                        b.cond = '!(object.ReferenceEquals(%s, %s))' % (lhs.text,rhs.text)
-                        L.flags = None
-                        continue
                     lt = lhs.text if lhs else '?'
                     rt = rhs.text if rhs else '?'
-                    if (idx and mn in (Mnemonic.JE,Mnemonic.JNE) and lhs in L._parked_getter_values and rt=='null' and
-                            b.insns[idx-1].mnemonic==Mnemonic.TEST and b.insns[idx-1].op0_register==b.insns[idx-1].op1_register and
-                            RegisterExt.is_gpr64(b.insns[idx-1].op0_register)):
-                        b.cond=lt+(' is null' if mn==Mnemonic.JE else ' is not null');L.flags=None;continue
-                    if idx and mn in (Mnemonic.JB,Mnemonic.JBE):
-                        from il2cpp.float_branch import unordered_bound
-                        bound=unordered_bound(b.insns[idx-1],ins,getattr(L,'_flags_mn',None),lhs,rhs)
-                        if bound is not None:
-                            b.cond=bound;L.flags=None;continue
                     op = L.CMP_OPS.get(mn)
                     # an int literal compared against an enum-typed
                     # lhs names the member (`Stage != 4` -> `!=
@@ -705,8 +218,6 @@ class _AnalyzeMixin:
                         b.cond = '%s %s %s' % (lt, op, zero)
                     else:
                         b.cond = '%s %s %s' % (lt, op, rt)
-                        if idx and rt=='0' and op in ('==','!='):
-                            b.cond = coroutine_null_test(L,b.insns[idx-1],ins,lhs) or b.cond
                     L.flags = None
                     continue
                 if mn == Mnemonic.JMP and ins.op0_kind in (OpKind.REGISTER,
@@ -827,7 +338,7 @@ class _AnalyzeMixin:
                                     info = tail_ret
                             if info is not None and info[0] == 'method':
                                 m2 = L.meta.methods[info[1]]
-                                args = L._tail_method_args(info[1], args, arg_exprs, direct_target=t)
+                                args = L._tail_method_args(info[1], args, arg_exprs)
                                 init_kind = L._constructor_initializer_kind(
                                     m2, arg_exprs[0] if arg_exprs else None)
                                 if init_kind is not None:
@@ -858,11 +369,6 @@ class _AnalyzeMixin:
                                     void = 0 <= rti < len(L.il.types) and \
                                         ((L.il.types[rti][1] >> 16) & 0xFF) == 0x01
                                     L._emit_tail(ins.ip, call, None, void=void)
-                                    if _sg137 is not None and not void and not L.dry and arg_exprs and len(args)==1:
-                                        for ip,v in L._element_samples.items():
-                                            if v is arg_exprs[0] and rc==v.text:
-                                                L._element_tail_returns[ins.ip]=(ip,m2.index,v,call)
-                                                break
                             else:
                                 nm = L._call_name(t)
                                 if t in getattr(L, 'rt_isinst', ()) and len(arg_exprs) >= 2:
@@ -915,7 +421,7 @@ class _AnalyzeMixin:
                                         elif tail_nm is None and re.fullmatch(r'sub_[0-9a-f]+', nm) and len(args) > 4:
                                             args = args[:4]
                                         L._emit_tail(ins.ip, '%s(%s)' % (_eff_nm, ', '.join(args)), None,
-                                                     marker=False)
+                                                       marker=False)
                                     else:
                                         _tr_rti = _tr_m.return_type
                                         _tr_void = 0 <= _tr_rti < len(L.il.types) and ((L.il.types[_tr_rti][1] >> 16) & 0xFF) == 0x01
@@ -953,37 +459,10 @@ class _AnalyzeMixin:
                                         args = args[:L.RT_ARITY[_eff_nm]]
                                     elif tail_nm is None and re.fullmatch(r'sub_[0-9a-f]+', nm) and len(args) > 4:
                                         args = args[:4]
-                                    alias = ((nested_field_tail(L, ins, args) or shared_coroutine(L, t, args, arg_exprs) or
-                                              shared_action_tail(L, ins, b.insns, args, arg_exprs)) if
-                                             tail_nm is None and '/*shared body,' in _eff_nm else None)
-                                    L._emit_tail(ins.ip, alias or '%s(%s)' % (_eff_nm, ', '.join(args)), None,
-                                                 marker=False)
+                                    L._emit_tail(ins.ip, '%s(%s)' % (_eff_nm, ', '.join(args)), None,
+                                                   marker=False)
                     continue
-                L._insn(ins, b.insns, idx, None, self.last_ip)
-                if ins.ip in mark_writes and store_witness(L,mark_writes[ins.ip]):mark_values.add(ins.ip)
-                if ins.ip in float_flags:saved_compare=save_comparison(L,ins,float_flags[ins.ip])
-                if ins.ip in bounds:
-                    field_bound = sample_bound(L, ins, bounds[ins.ip])
-                if ins.ip in masks:
-                    mask_condition = predicate(L, ins, masks[ins.ip], L._sample_call_values)
-                binding = L._hierarchy_bindings.get(ins.ip)
-                if binding and binding[0] in ('array','element'):
-                    bind_array_operand(L, ins, binding)
-                select = checked_selects and checked_selects.get(ins.ip)
-                if select:
-                    # The select's RDI starts null; nothing reads or writes
-                    # it until the cmovne. Form the same value at the initial
-                    # RAX -> R8 copy, preserving the other registers' traces.
-                    obj = dict.get(L.regs, 'R8')
-                    if (obj and not obj._unk and obj.ty and not obj.ty[1] & (1 << 29) and
-                            L.il._type_enum(obj.ty) in (0x12, 0x1c) and obj.text not in ('?', '_', '')):
-                        if not re.fullmatch(r'[A-Za-z_]\w*', obj.text):
-                            L._bind(obj)
-                        cmov, ty = select
-                        value = Expr('%s as %s' % (obj.text, L.il.type_name(ty)), ty, 'obj')
-                        L.regs['RDI'] = value
-                        L._bind(value)
-                        replaced_selects.add(cmov)
+                L._insn(ins, b.insns, 0, None, self.last_ip)
 
         # ---- pass 1 (dry): discover phi merge locations
         # wipe BEFORE entry setup: _setup_entry (inside fresh_regs)
@@ -997,7 +476,6 @@ class _AnalyzeMixin:
         L.slot_types = {}
         fresh_regs(False)
         L.var_n = 1000
-        snapshot = L.new_var() if capture else None
         entry_state = dict(L.regs)
         merge_locs = {}
         # fix 131: pass-1 twin of the pass-2 flags carry (see there)
@@ -1169,16 +647,12 @@ class _AnalyzeMixin:
             b.stmts = []
 
         # ---- pass 2 (real): emit with stable phi vars
-        saved_values.clear()
         jcc_fallthrough_flags.clear()
         L.rsp_delta = 0
         L.stack_map = {}
         L.slot_types = {}
         fresh_regs(True)
         L.var_n = 1000
-        if capture:
-            snapshot = L.new_var()
-            L._var_types[snapshot] = capture[2]
         entry_state = dict(L.regs)
         phi: Dict[Tuple[int, str], str] = {}
         # fix 131: the flags pair each pass-2 block ended with.  `L.flags`
@@ -1192,7 +666,6 @@ class _AnalyzeMixin:
         # is marked `_unk` only when every predecessor is in here; a loop
         # header's latch still holds its dry end_state at merge time.
         emitted = set()
-        max_carries = self._loop_max_carries(blocks, rpo)
 
         def _flags_key(fl):
             if not fl:
@@ -1232,18 +705,7 @@ class _AnalyzeMixin:
                         and all(v.kind == 'obj' and isinstance(v.ty, tuple) for v in vals)
                         and len({v._defpos for v in vals}) > 1
                         and any(v._uses for v in vals))
-                    provisional_max = ((bid, k) in max_carries and texts[0] == '0' and
-                                       any(p not in emitted for p in b.preds))
-                    array_input = (next((v for v in vals if v in L._ref_array_elements), None)
-                                   if L._ref_array_elements else None)
-                    # A new array-element proof applies to this phi only when
-                    # *all* paths carry the same class reference. Scope this
-                    # to the recovered source; text-only dry states for
-                    # unrelated phis are not counterexamples to their types.
-                    array_agrees = (array_input is None or (array_input.ty is not None and len(vals) == len(b.preds) and
-                        all(v and not v._unk and v.kind == 'obj' and v.ty and
-                            L.il._closed_type_key(v.ty) == (0x12, array_input.ty[0], 0) for v in vals)))
-                    if len(set(texts)) == 1 and vals[0] is not None and not separate_defs and not provisional_max and array_agrees:
+                    if len(set(texts)) == 1 and vals[0] is not None and not separate_defs:
                         merged[k] = vals[0]
                     elif k == FLAGS:
                         defined = [v for v in vals if isinstance(v, Expr) and isinstance(v.ty, tuple)]
@@ -1270,15 +732,11 @@ class _AnalyzeMixin:
                         nn = [t for t in tys if t is not None]
                         type_key = getattr(L.il, '_closed_type_key', lambda t: t)
                         pty = nn[0] if nn and len({type_key(t) for t in nn}) == 1 else None
-                        if provisional_max and not nn:
-                            pty = _INT_TY
                         if len(kinds) == 1:
                             pkind = next(iter(kinds))
                         else:
                             nnk = {k for k in kinds if k not in ('?', None)}
                             pkind = next(iter(nnk)) if len(nnk) == 1 else '?'
-                        if not array_agrees:
-                            pty, pkind = None, '?'
                         if pty is not None:
                             self._var_types.setdefault(phi[key], pty)
                         L._aggregate_phi_sources[phi[key]] = vals
@@ -1312,8 +770,6 @@ class _AnalyzeMixin:
                                     merged[k]._tile_proof = _tp
                                 except Exception:
                                     pass
-                    if array_input is not None:
-                        L._ref_array_elements.add(merged[k])
                 # Kill-on-write across phi copies: a copy on an in-edge
                 # assigns the phi var, so any register whose text reads that
                 # var would re-render with the post-copy value inside this
@@ -1377,63 +833,12 @@ class _AnalyzeMixin:
 
         # ---- SSA destruction: materialize each phi as a copy on its in-edges
         self.phi_names = set(phi.values())
-        self._finish_int_copies(blocks,phi)
         self._build_phi_copies(blocks, phi, FLAGS)
         L._phi_bytes = self.phi_bytes
         L._flush_pending_calls(getattr(self, 'phi_copies', None))
 
     # ------------------------------------------------------------------
     _TOKRX = re.compile(r'(?<![\w.])(v\d+)(?![\w])')
-
-    def _finish_int_copies(self,blocks,phi):
-        """An initially untyped merge may copy two later-typed Int32s.
-        Use final edge states (never the dry latch), without casting values
-        or inferring their types from the destination's printed name."""
-        il=self.L.il;hints=self.L._type_hints
-        for (bid,reg),dest in phi.items():
-            if dest in self._var_types or dest in hints or not re.fullmatch(r'R(?:[A-D]X|SI|DI|BP|[89]|1[0-5])',reg):continue
-            preds=blocks[bid].preds
-            if len(preds)<2:continue
-            for p in preds:
-                v=(blocks[p].end_state or {}).get(reg)
-                if not v or v._unk or v.kind!='int' or not re.fullmatch(r'v\d+',v.text) or v.text==dest:break
-                types=[t for t in (v.ty,self._var_types.get(v.text),hints.get(v.text)) if t is not None]
-                if not types or any(il._closed_type_key(t)!=(8,0) for t in types):break
-            else:self._var_types[dest]=_INT_TY
-
-    def _loop_max_carries(self, blocks, rpo):
-        """A zero on the dry latch is not loop-invariant when the loop
-        conditionally replaces a signed running maximum. The inner counter
-        may itself still look like zero in that pass. Reserve the outer phi;
-        its actual assignments come from the final edge values as usual."""
-        from il2cpp.x64 import _reg_size
-        updates = []
-        for b in blocks:
-            if len(b.insns) < 2 or len(b.succs) != 2:
-                continue
-            cmp, skip = b.insns[-2:]
-            if (cmp.mnemonic != Mnemonic.CMP or cmp.op0_kind != OpKind.REGISTER or cmp.op1_kind != OpKind.REGISTER or
-                    _reg_size(cmp.op0_register) != 4 or _reg_size(cmp.op1_register) != 4 or cmp.op0_register == cmp.op1_register or
-                    cmp.next_ip != skip.ip or skip.mnemonic != Mnemonic.JLE):
-                continue
-            for s in b.succs:
-                if s < 0 or not blocks[s].insns or blocks[s].preds != [b.bid]:
-                    continue
-                copy = blocks[s].insns[0]
-                if (skip.next_ip == copy.ip and skip.near_branch_target != copy.ip and copy.mnemonic == Mnemonic.MOV and
-                        copy.op0_register == cmp.op1_register and copy.op1_register == cmp.op0_register):
-                    updates.append((s, reg_name(copy.op0_register)))
-        if not updates:
-            return set()
-        reach, todo = set(), [0]
-        while todo:
-            b = todo.pop()
-            if b >= 0 and b not in reach:
-                reach.add(b)
-                todo.extend(blocks[b].succs)
-        dom = self._dominators(blocks, rpo, reach)
-        return {(h, reg) for h,(body, _) in self._loops(blocks, dom, reach).items()
-                for update,reg in updates if update in body}
 
     def _build_phi_copies(self, blocks, phi, FLAGS):
         """A phi at block B for location k means "the value differs per path".
@@ -2045,14 +1450,11 @@ class _AnalyzeMixin:
             for s in b.succs:
                 if s >= 0 and s in bids and s in dom and b.bid in dom                         and (dom[b.bid] >> s) & 1:
                     body = {s, b.bid}
-                    # A self edge is already closed at the header. Walking
-                    # its predecessors pulls in the preheader (and even
-                    # sibling switch arms), manufacturing loop exits.
-                    stack = [b.bid] if b.bid!=s else []
+                    stack = [b.bid]
                     while stack:
                         x = stack.pop()
                         for p in blocks[x].preds:
-                            if p in bids and p in dom and (dom[p] >> s)&1 and p not in body:
+                            if p not in body:
                                 body.add(p)
                                 stack.append(p)
                     loops.append((s, body, b.bid))

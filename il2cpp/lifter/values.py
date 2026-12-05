@@ -1,6 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import csharp_type_name, u64
-from il2cpp.csharp import declares_member_name
 from il2cpp.expr import Expr, _BARE_HINT_RX, _BARE_TOKEN_RX, _INT_TY, _byref_arg_render, _is_unresolved_gp, _mentions, _merge_arr_proof, _recv_fold
 from il2cpp.text import _int_lit, disp_add, strip_outer
 from il2cpp.x64 import ARG_XMM, KLASS_ELEMENT_CLASS, KLASS_INITIALIZED, KLASS_STATIC_FIELDS, KLASS_VTABLE
@@ -103,8 +102,6 @@ class _ValuesMixin:
             out.extend(['_'] * (gpr_want - len(out)))
         if want > 4:
             out.extend(self._stack_arg_texts(want - 4))
-            from il2cpp.stack_literal import stack_literal_args
-            stack_literal_args(self,m2,want-m2.param_count,out)
         xmm = getattr(self, '_xmm_pending', None) or []
         ri = 0 if m2.is_static else 1      # RCX is the receiver when instance
         if self.il.returns_sret(rty):
@@ -130,10 +127,6 @@ class _ValuesMixin:
                     xe = e
                     break
             out[pos] = xe.text if xe is not None and xe.text else '_'
-        nulls=getattr(self,'_arg_nulls',{}).get(getattr(self,'_cur_ip',None))
-        if nulls and nulls[0]==m2.index:
-            for slot in nulls[1]:
-                if slot<len(out) and out[slot]=='0':out[slot]='null'
         while len(out) > gpr_want and out[-1] == '_':
             out.pop()
         return out
@@ -197,13 +190,6 @@ class _ValuesMixin:
             # a byref parameter's argument holds the *address*; the pointee
             # type still types the local or stack slot being addressed
             at = args[ai]
-            # A resolved System.Char parameter consumes a UTF-16 code unit.
-            # Keep punctuation escaped so it cannot look like call syntax.
-            if ((bits >> 16) & 0xff) == 0x03 and not bits & (1 << 29) and re.fullmatch(r'[0-9]{1,5}', at):
-                unit = int(at)
-                if unit <= 0xffff:
-                    args[ai] = {10: r"'\n'", 13: r"'\r'", 32: "' '"}.get(unit, "'\\u%04x'" % unit)
-                    continue
             # a bool parameter receives `(cond ? 1 : 0)` (a setcc render of
             # the condition); the ternary is the 0/1 materialization and the
             # param is already bool, so the condition stands alone. Byref
@@ -271,7 +257,7 @@ class _ValuesMixin:
                     pointee = self.il.type_from_ptr(pt[0])
                 else:
                     pointee = None
-                if pointee is not None and self.il._type_enum(pointee) not in (0x13,0x1e):
+                if pointee is not None:
                     nm = at[1:]
                     if nm.startswith('s_'):
                         # slot_types is what the renamer reads for slots;
@@ -314,7 +300,7 @@ class _ValuesMixin:
                 continue
             self._type_hints.setdefault(at, pt)
 
-    def _tail_method_args(self, mi, args, arg_exprs, direct_target=None):
+    def _tail_method_args(self, mi, args, arg_exprs):
         """Prepare a resolved Win64 direct tail from its declared signature.
 
         Tails need the same positional rebuild as ordinary calls, but they do
@@ -342,66 +328,7 @@ class _ValuesMixin:
                 prepared.append(e.text)
         self._hint_arg_types(prepared, arg_exprs, mi, rty)
         out = self._positional_args(prepared, m2, rty)
-        out = self._materialize_float_lanes(out, arg_exprs, m2, rty)
-        if (direct_target is not None and out and out[0] == 'this' and arg_exprs and
-                self._direct_base_target(direct_target, mi, arg_exprs[0])):
-            out[0] = 'base'
-        return out
-
-    def _direct_base_target(self, target, mi, receiver):
-        """A direct call or jump to the overridden slot bypasses virtual dispatch.
-
-        Only use C# base lookup when the immediate parent declares the sole
-        target and the emitted invocation cannot pick another overload.
-        """
-        return (self.il.addr_candidates.get(target) == [('method', mi)] and
-                self.meta.methods[mi].addr == target and self._base_slot_matches(mi, receiver))
-
-    def _base_slot_matches(self, mi, receiver, *, inherited=False):
-        """Would `base.M` select this exact slot/signature from the parent?"""
-        caller = getattr(self, '_current_method', None)
-        owner = getattr(self, '_current_td', None)
-        callee = self.meta.methods[mi]
-        if (caller is None or owner is None or caller.name != callee.name or
-                caller.is_static or callee.is_static or not (caller.flags & 0x40) or
-                caller.flags & (0x100 | 0x400 | 0x800) or not (callee.flags & 0x40) or
-                callee.flags & (0x400 | 0x800) or (callee.flags & 7) not in (4, 5, 6) or
-                caller.generic_container != -1 or callee.generic_container != -1 or
-                caller.slot == 0xffff or caller.slot != callee.slot or '.' in callee.name or
-                caller.return_type != callee.return_type or caller.param_count != callee.param_count):
-            return False
-        if (receiver is None or receiver._unk or receiver.kind != 'obj' or receiver.text != 'this' or
-                not receiver.ty or self.il._type_enum(receiver.ty) != 0x12 or receiver.ty[1] & (1 << 29) or
-                receiver.ty[0] != owner.index or caller.declaring != owner.index or
-                owner.generic_container != -1 or not 0 <= owner.parent < len(self.il.types)):
-            return False
-        parent = self.il.types[owner.parent]
-        if not 0 <= callee.declaring < len(self.meta.typedefs) or callee.declaring == owner.index:
-            return False
-        seen = {owner.index}
-        while (parent and self.il._type_enum(parent) == 0x12 and not parent[1] & (1 << 29) and
-               0 <= parent[0] < len(self.meta.typedefs) and parent[0] not in seen):
-            if parent[0] == callee.declaring:
-                break
-            if not inherited: return False
-            mid = self.meta.typedefs[parent[0]]
-            if (mid.is_valuetype or mid.flags & 0x20 or mid.generic_container != -1 or
-                    self.il.vtable_method(mid.index,caller.slot) != mi or declares_member_name(self.il,mid,callee.name) or
-                    not 0 <= mid.parent < len(self.il.types)):
-                return False
-            seen.add(mid.index)
-            parent = self.il.types[mid.parent]
-        else:
-            return False
-        base = self.meta.typedefs[callee.declaring]
-        if (base.generic_container != -1 or base.flags & 0x20 or
-                self.il.vtable_method(owner.index, caller.slot) != caller.index or
-                self.il.vtable_method(base.index, caller.slot) != mi):
-            return False
-        params = self.meta.method_params(caller)
-        return (len(params) == caller.param_count and
-                [p.type for p in params] == [p.type for p in self.meta.method_params(callee)] and
-                sum(self.meta.methods[i].name == callee.name for i in self.meta.type_methods(base)) == 1)
+        return self._materialize_float_lanes(out, arg_exprs, m2, rty)
 
     def _materialize_float_lanes(self, out, arg_exprs, m2, rty):
         """Render GPR `?` args with byte-proven float lanes as composites.
@@ -1325,18 +1252,11 @@ class _ValuesMixin:
         args = getattr(self, '_call_class_args', None)
         if ty is None or not args or self.il._type_enum(ty) != 0x13:
             return ty
-        if ty[1] & (1 << 29):
-            # The signature owns the ref bit, even when its pointee cannot
-            # be closed. Only expose a concrete slot type with matching ABI.
-            return getattr(self,'_call_class_refs',{}).get(ty,ty)
         gi = ty[0]
         if not (0 <= gi < len(self.meta.generic_parameters)):
             return ty
         ordinal = self.meta.generic_parameters[gi][4]
-        actual = args[ordinal] if 0 <= ordinal < len(args) else None
-        if not actual or actual[1] & (1 << 29):
-            return ty
-        return actual
+        return args[ordinal] if 0 <= ordinal < len(args) and args[ordinal] else ty
 
     def _byval_struct(self, ty):
         """fix 54: True when `ty` is a non-byref VALUETYPE -- including a

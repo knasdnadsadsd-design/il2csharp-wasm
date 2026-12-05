@@ -5,6 +5,7 @@ from il2cpp.emitter import Emitter
 from il2cpp.headers import HeaderEmitter
 from il2cpp.metadata import Metadata
 from il2cpp.runtime.core import Il2Cpp
+from il2cpp.wasm import WasmFormatError, WasmModule, UnityWebData
 
 def find_game_files(path=None, *, metadata=None, binary=None):
     """Discover one unambiguous pair; explicit files always take priority.
@@ -34,6 +35,15 @@ def find_game_files(path=None, *, metadata=None, binary=None):
             dirs.sort()
             for name in sorted(files):
                 if name.casefold() in names:
+                    found.append(os.path.join(directory, name))
+        return found
+
+    def scan_suffix(root, suffix):
+        found = []
+        for directory, dirs, files in os.walk(root):
+            dirs.sort()
+            for name in sorted(files):
+                if name.casefold().endswith(suffix):
                     found.append(os.path.join(directory, name))
         return found
 
@@ -68,12 +78,70 @@ def find_game_files(path=None, *, metadata=None, binary=None):
         gmd = pick(scan(root, {'global-metadata.dat'}), 'metadata', '--metadata')
     if bp is None:
         bp = pick(scan(root, {'gameassembly.dll', 'libil2cpp.so'}), 'binary', '--binary')
+    if root and (gmd is None or bp is None):
+        data_archives = scan_suffix(root, '.data.unityweb')
+        wasm_files = scan_suffix(root, '.wasm.unityweb')
+        if bp is None and wasm_files:
+            bp = pick(wasm_files, 'WebAssembly binary', '--binary')
+        if gmd is None and data_archives:
+            archive_path = pick(data_archives, 'Unity WebGL data archive', '--metadata')
+            archive = UnityWebData(open(archive_path, 'rb').read())
+            metadata_name = next((name for name in archive.files
+                                  if name.casefold().endswith('/global-metadata.dat')),
+                                 None)
+            raw = archive.read(metadata_name) if metadata_name else None
+            if not raw or raw[:4] != b'\xaf\x1b\xb1\xfa':
+                raise ValueError('Unity WebGL data archive has no valid global-metadata.dat')
+            import hashlib
+            import tempfile
+            temp_name = 'il2csharp-webgl-metadata-%s.dat' % hashlib.sha256(
+                os.path.abspath(archive_path).encode('utf-8')).hexdigest()[:16]
+            gmd = os.path.join(tempfile.gettempdir(), temp_name)
+            if not os.path.isfile(gmd) or os.path.getsize(gmd) != len(raw):
+                with open(gmd, 'wb') as stream:
+                    stream.write(raw)
     return gmd, bp
 
 
 # -- assembly emission ---------------------------------------------------
 
 _W = {}
+
+
+def _load_wasm_runtime(meta, il):
+    bin_ = il.bin
+    registration = bin_.metadata_registration(meta)
+    words = registration['words']
+    modules, methods = bin_.resolve_metadata_methods(meta)
+    il.assign_images()
+    il.modules = modules
+    il.meta_reg_va = registration['address']
+    il.generic_classes_count, il.generic_classes = words[0], words[1]
+    il.generic_insts_count, il.generic_insts = words[2], words[3]
+    il.generic_method_table_count, il.generic_method_table = words[4], words[5]
+    il.types_count, il.types_ptr = words[6], words[7]
+    il.method_specs_count, il.method_specs_ptr = words[8], words[9]
+    il.field_offsets_count, il.field_offsets_ptr = words[10], words[11]
+    il.type_sizes_count, il.type_sizes_ptr = words[12], words[13]
+    il.type_ptrs = list(registration['type_ptrs'])
+    il.types = list(registration['types'])
+    il._type_by_ptr = {p: t for p, t in zip(il.type_ptrs, il.types)}
+    il.field_offsets = registration['field_offsets']
+    il.type_sizes = registration['type_sizes']
+    il.generic_insts_list = registration['generic_insts_list']
+    il.generic_method_table_list = registration['generic_method_table_list']
+    il.method_specs = registration['method_specs']
+    il._mod_ptr_cache = {}
+    il.bss_usage_map = {}
+    il.icall_cells = {}
+    il.rt_names = {}
+    il.string_slots = lambda: []
+    for method in meta.methods:
+        method.addr = methods.get(method.index, 0)
+    il.method_starts = sorted(set(methods.values()))
+    import bisect
+    il._ms_bisect = bisect
+    return modules, methods
 
 
 def _load_runtime(gmd, bp, verbose):
@@ -91,6 +159,9 @@ def _load_runtime(gmd, bp, verbose):
     il = Il2Cpp(meta, bin_)
     il.verbose = verbose
     il.assign_images()
+    if isinstance(bin_, WasmModule):
+        _load_wasm_runtime(meta, il)
+        return meta, il
     try:
         il.find_registrations()
     except RuntimeError:
@@ -163,10 +234,8 @@ def _worker_count(args, images):
     if args.workers < 0:
         return 0, '--workers must be >= 0'
     workers = args.workers if args.workers else _auto_workers()
-    if workers < 2:
+    if len(images) < 2 or workers < 2:
         return 1, None
-    # A single-image filter used to force a serial build; the chunked
-    # pool slices one image's plan, which is exactly the 100k-body case.
     if args.max_methods is not None:
         # the cap is a whole-build brake; a per-worker cap would lift up
         # to N times the bodies that were asked for
@@ -437,12 +506,9 @@ def main(argv):
         prog='il2csharp',
         description='IL2CPP -> C# recovery with real (lifted) method bodies.')
     ap.add_argument('target', nargs='?', help='game dir, metadata file, or binary file')
-    ap.add_argument('--demo', action='store_true',
-                    help='decompile a built-in synthetic x64 sample (no game needed)')
     ap.add_argument('--metadata', help='explicit global-metadata.dat path (renamed files supported)')
     ap.add_argument('--binary', help='explicit GameAssembly.dll / libil2cpp.so path')
-    ap.add_argument('-o', '--out', help='output directory (default: il2csharp_out, '
-                    'or il2csharp_out_demo for --demo)')
+    ap.add_argument('-o', '--out', default='il2csharp_out', help='output directory')
     ap.add_argument('--only', default=None, help='comma-separated assembly name filters (substring match)')
     ap.add_argument('--types', default=None, help='case-insensitive full type-name substring; nested matches retain the owner file')
     ap.add_argument('--strict', action='store_true', help='return nonzero on body-lifting fallback or missing backend')
@@ -479,25 +545,8 @@ def main(argv):
         ap.error('--max-methods must be nonnegative')
     if args.workers < 0:
         ap.error('--workers must be >= 0 (0 picks half the cores, max 8)')
-    if args.out is None:
-        args.out = 'il2csharp_out_demo' if args.demo else 'il2csharp_out'
-    if args.demo:
-        if args.target or args.metadata or args.binary:
-            ap.error('--demo cannot be combined with a target, --metadata or --binary')
-        from tempfile import TemporaryDirectory
-        from il2cpp.demo import write_demo
-        with TemporaryDirectory(prefix='il2csharp-demo-') as root:
-            write_demo(root)
-            args.target = root
-            if not args.quiet:
-                print('demo: synthetic Win64 score board and round timer')
-            return _run(args)
     if not args.target and not (args.metadata and args.binary):
-        ap.error('provide a target or both --metadata and --binary, or try --demo')
-    return _run(args)
-
-
-def _run(args):
+        ap.error('provide a target or both --metadata and --binary')
     try:
         gmd, bp = find_game_files(args.target, metadata=args.metadata, binary=args.binary)
     except (OSError, ValueError) as ex:
@@ -536,19 +585,29 @@ def _run(args):
     t0 = time_ms()
     try:
         il.assign_images()
-        try:
-            il.find_registrations()
-        except RuntimeError:
-            # The Android loader assumes a different registration struct
-            # shape. Probed on the x64 PE it does not fail: it lands on a
-            # code_reg_va 0x10 off the classic answer with the same module
-            # count and the same resolved method coverage, so trying it on
-            # a PE trades a clean error for a silently wrong registration.
-            if not isinstance(bin_, ELF):
-                raise
-            il.find_registrations_android()
-        il.load_function_bounds()
-        il.resolve_method_addrs()
+        if isinstance(bin_, WasmModule):
+            wasm_modules, wasm_methods = _load_wasm_runtime(meta, il)
+            say('WASM registrations ok | %d/%d metadata methods map to functions | %d ms' % (
+                len(wasm_methods), len(meta.methods), time_ms() - t0))
+            if args.probe:
+                only_probe = [x.strip().casefold() for x in args.only.split(',')] if args.only else None
+                for name, mod in sorted(wasm_modules.items()):
+                    if only_probe and not any(x in name.casefold() for x in only_probe):
+                        continue
+                    print('  %-50s methods=%d' % (name, mod.method_pointer_count))
+                return 0
+            if not args.decls_only:
+                say('warning: WASM uses a conservative C# lifter; unsupported bodies include decoded instruction listings')
+        else:
+            try:
+                il.find_registrations()
+            except RuntimeError:
+                # The Android loader assumes a different registration struct shape.
+                if not isinstance(bin_, ELF):
+                    raise
+                il.find_registrations_android()
+            il.load_function_bounds()
+            il.resolve_method_addrs()
     except (OSError, ValueError, IndexError, KeyError, struct.error,
             RuntimeError) as ex:
         print('error: could not read code/metadata registrations:', ex)
@@ -583,6 +642,8 @@ def _run(args):
         n_types = HeaderEmitter(il, hpath).write()
         say('il2cpp.h: %d types in %d ms -> %s' % (n_types, time_ms() - t0, hpath))
     workers, _note = _worker_count(args, images)
+    if isinstance(bin_, WasmModule):
+        workers = 1
     # the parent keeps an Emitter for the two whole-tree files; with a pool
     # running it needs no Lifter of its own
     em = Emitter(il, args.out, asm_comments=args.asm,
@@ -592,6 +653,9 @@ def _run(args):
                  raw_addr=args.raw_addr)
     t0 = time_ms()
     stats = _emit_assemblies(images, em, args, gmd, bp)
+    if isinstance(bin_, WasmModule) and em.lifter is not None:
+        say('WASM methods: %d reconstructed C# bodies | %d instruction-listing fallbacks | %d missing bodies' % (
+            em.lifter.semantic_lifted, em.lifter.listing_fallbacks, em.lifter.missing_bodies))
     em.write_script_json(os.path.join(args.out, 'script.json'))
     em.write_string_literals(os.path.join(args.out, 'stringliteral.json'))
     for err in stats['errors']:

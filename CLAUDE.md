@@ -398,18 +398,6 @@ fix-123 in `validation_reports/review123_*`.
   all-float vector slots (house `(float2)(l0,l1)`; 80548's part-less
   integer carries decline by construction).
 
-- Obfuscated (non-ASCII) metadata names keep one spelling everywhere.
-  `sanitize()` escapes each codepoint as `_uXXXX` (injective, legal,
-  idempotent, memoised) instead of collapsing it to `_`, and reference
-  sites call `emit_ident()`, which returns ASCII names unchanged and
-  otherwise the declaration's own `safe_ident(sanitize(...))` spelling.
-  Never map a non-ASCII name to a bare run of underscores: on Phasmophobia
-  2026 that produced 99,397 identical `_________` declarations, 98,403 of
-  them colliding inside their own type, while call sites printed the raw
-  name (unlexable when it begins with U+0D3B, category Mn).
-  `dec/textpass._sanitize_unicode` is the render-boundary backstop and must
-  stay literal- and comment-aware, like `_sanitize_dollar`.
-
 All package sources under `il2cpp/` are CRLF with no BOM; the root
 `il2csharp.py` launcher is CRLF and retains its UTF-8 BOM. A regression test
 (`tests/test_source_format.py`) enforces this contract. **1253 tests pass** (1027 portable + 226 game;
