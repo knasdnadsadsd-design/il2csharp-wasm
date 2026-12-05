@@ -1,7 +1,7 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import compressed_int, csharp_type_name, i32, read_compressed_uint, u32, u64
 from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
-from il2cpp.names import emit_ident, sanitize_qualifier
+from il2cpp.names import sanitize_qualifier
 
 _SYNTH_NEXT_VA = [0x70000000]
 
@@ -47,6 +47,15 @@ class _TypesMixin:
         base = '.'.join(reversed(parts))
         return (ns + '.' + base) if ns else base
 
+    def _pointer_size(self):
+        return 4 if getattr(self.bin, 'is_wasm', False) else 8
+
+    def _pointer_at(self, address):
+        if getattr(self.bin, 'is_wasm', False):
+            return self.bin.dword(address)
+        off = self.bin.va2off(address)
+        return u64(self.bin.d, off) if off is not None else None
+
     def type_from_ptr(self, ptr) -> Optional[Tuple[int, int]]:
         """Parse an Il2CppType struct at a native VA."""
         t = self._type_by_ptr.get(ptr)
@@ -55,7 +64,10 @@ class _TypesMixin:
         o = self.bin.va2off(ptr)
         if o is None:
             return None
-        t = (u64(self.bin.d, o), u32(self.bin.d, o + 8))
+        if getattr(self.bin, 'is_wasm', False):
+            t = (u32(self.bin.d, o), u32(self.bin.d, o + 4))
+        else:
+            t = (u64(self.bin.d, o), u32(self.bin.d, o + 8))
         self._type_by_ptr[ptr] = t
         return t
 
@@ -123,6 +135,40 @@ class _TypesMixin:
 
     def _generic_inst_name(self, gc_ptr, depth) -> str:
         b = self.bin
+        if getattr(b, 'is_wasm', False) and gc_ptr not in \
+                self.__dict__.get('_synthetic_insts', {}):
+            o = b.va2off(gc_ptr)
+            if o is None or o + 8 > len(b.d):
+                return 'object'
+            type_ptr = u32(b.d, o)
+            class_inst = u32(b.d, o + 4)
+            t = self.type_from_ptr(type_ptr) if type_ptr else None
+            te = self._type_enum(t)
+            d = t[0] if t else 0
+            if te not in (0x11, 0x12) or not (0 <= d < len(self.meta.typedefs)):
+                return 'object'
+            full = sanitize_qualifier(csharp_type_name(self.typedef_full(d)))
+            if full.startswith('__StaticArrayInitTypeSize='):
+                full = '__StaticArrayInitTypeSize_' + full[len('__StaticArrayInitTypeSize='):]
+            base = full
+            if not class_inst:
+                return base
+            io = b.va2off(class_inst)
+            if io is None or io + 8 > len(b.d):
+                return 'object'
+            argc = u32(b.d, io)
+            argv = u32(b.d, io + 4)
+            if argc > 8 or (argc and not argv):
+                return 'object'
+            args = self._argv_names(argv, argc, depth)
+            if len(args) != argc:
+                return 'object'
+            if not args:
+                return base
+            dist = self._distribute_nested_args(d, full, args)
+            if dist is not None:
+                return dist
+            return '%s<%s>' % (base, ', '.join(args))
         synth = self.__dict__.get('_synthetic_insts', {}).get(gc_ptr)
         if synth is not None:
             base_tup, arg_tups = synth
@@ -287,15 +333,19 @@ class _TypesMixin:
         o = b.va2off(inst_ptr)
         if o is None:
             return None
-        argc = u64(b.d, o)
-        argv = u64(b.d, o + 8)
+        width = self._pointer_size()
+        argc = self._pointer_at(inst_ptr)
+        argv = self._pointer_at(inst_ptr + width)
+        if argc is None or argv is None:
+            return None
         return self._argv_names(argv, argc, depth)
 
     def _argv_names(self, argv, argc, depth):
         b = self.bin
         out = []
+        width = self._pointer_size()
         for k in range(min(argc, 8)):
-            tp = b.qword(argv + k * 8) if argv else None
+            tp = self._pointer_at(argv + k * width) if argv else None
             t = self.type_from_ptr(tp) if tp else None
             out.append(self.type_name(t, depth + 1) if t else 'object')
         return out
@@ -553,7 +603,7 @@ class _TypesMixin:
     def method_simple_name(self, method_index) -> str:
         m = self.meta.methods[method_index]
         td = self.meta.typedefs[m.declaring] if 0 <= m.declaring < len(self.meta.typedefs) else None
-        return emit_ident('%s.%s' % (td.name if td else '?', m.name.lstrip('.')))
+        return '%s.%s' % (td.name if td else '?', m.name.lstrip('.'))
 
     def generic_method_name(self, spec_index, short=True) -> str:
         """methodSpecs[i] = (methodDefinitionIndex, classIndexIndex, methodIndexIndex).
@@ -584,7 +634,7 @@ class _TypesMixin:
         # unmangled -- the def side is covered by `sanitize()`, only the
         # CALL-TARGET render came through here. Do it before `<margs>` is
         # appended: generic args legitimately contain `<`, `>`, `.` and `,`.
-        name = emit_ident(m.name.lstrip('.').replace('|', '_').replace('@', '_'))
+        name = m.name.lstrip('.').replace('|', '_').replace('@', '_')
         # method instantiation.  MethodSpec stores ZERO-based GenericInst
         # indices and spells "no instantiation" as -1, never as 0: across
         # all 175736 specs the zero-based read matches the declared generic
@@ -630,8 +680,9 @@ class _TypesMixin:
         result = None
         if isinstance(argc, int) and 0 <= argc <= 64 and (argv or argc == 0):
             values = []
+            width = self._pointer_size()
             for k in range(argc):
-                tp = self.bin.qword(argv + k * 8)
+                tp = self._pointer_at(argv + k * width)
                 ty = self.type_from_ptr(tp) if tp else None
                 if ty is None:
                     break
@@ -689,11 +740,13 @@ class _TypesMixin:
                 o = self.bin.va2off(data)
                 if o is None:
                     return None
-                ep = u64(self.bin.d, o)
+                width = self._pointer_size()
+                ep = self._pointer_at(data)
                 ik = walk(self.type_from_ptr(ep) if ep else None,
                           depth + 1, seen | {marker})
-                return (te, ik, self.bin.d[o + 8], byref) \
-                    if ik is not None and o + 8 < len(self.bin.d) else None
+                rank_off = o + width
+                return (te, ik, self.bin.d[rank_off], byref) \
+                    if ik is not None and rank_off < len(self.bin.d) else None
             if te == 0x15:               # GENERICINST
                 synth = self.__dict__.get('_synthetic_insts', {}).get(data)
                 if synth is not None:
@@ -707,14 +760,15 @@ class _TypesMixin:
                 o = self.bin.va2off(data)
                 if o is None:
                     return None
-                basep, instp = u64(self.bin.d, o), u64(self.bin.d, o + 8)
+                width = self._pointer_size()
+                basep, instp = self._pointer_at(data), self._pointer_at(data + width)
                 bk = walk(self.type_from_ptr(basep) if basep else None,
                           depth + 1, seen | {marker})
                 io = self.bin.va2off(instp) if instp else None
                 if bk is None or io is None:
                     return None
-                args = self._argv_type_tuples(u64(self.bin.d, io),
-                                              u64(self.bin.d, io + 8))
+                args = self._argv_type_tuples(self._pointer_at(instp),
+                                              self._pointer_at(instp + width))
                 if args is None:
                     return None
                 keys = tuple(walk(a, depth + 1, seen | {marker}) for a in args)
@@ -729,6 +783,17 @@ class _TypesMixin:
         return result
 
     _SYNTH_BASE = 0x70000000
+
+    def _synthetic_type_ptr(self, type_tuple):
+        """Pointer identity for a closed nested type absent from metadata."""
+        cache = self.__dict__.setdefault('_synthetic_type_ptrs', {})
+        va = cache.get(type_tuple)
+        if va is None:
+            va = _SYNTH_NEXT_VA[0]
+            _SYNTH_NEXT_VA[0] = va + 1
+            cache[type_tuple] = va
+            self.__dict__.setdefault('_type_by_ptr', {})[va] = type_tuple
+        return va
 
     def _synthetic_inst(self, base_tup, arg_tups, bits=(0x15 << 16)):
         """Closed GENERICINST tuple for `base_tup` applied to `arg_tups`.
@@ -781,6 +846,7 @@ class _TypesMixin:
         whose every argument closes rebuilds through `_synthetic_inst`
         (no binary row need exist); anything unbound, unreadable, or
         partially closed declines with None -- never a half-open guess.
+        Pointer, byref, and SZARRAY shapes close their nested type recursively.
         Already-closed non-generic shapes pass through untouched."""
         if depth > 8:
             return None
@@ -803,16 +869,27 @@ class _TypesMixin:
             # Type arguments cannot themselves be byref.  The return
             # signature owns that bit; the argument owns enum/data.
             return (actual[0], (actual[1] & ~(1 << 29)) | (bits & (1 << 29)))
+        if te in (0x0f, 0x10, 0x1d):
+            inner = self.type_from_ptr(data)
+            closed_inner = self._subst_closed(inner, class_args, method_args, depth + 1)
+            if closed_inner is None:
+                return None
+            if closed_inner == inner:
+                return ty
+            return (self._synthetic_type_ptr(closed_inner), bits)
         if te == 0x15:
             o = self.bin.va2off(data)
             if o is None:
                 return None
-            base_tup = self.type_from_ptr(u64(self.bin.d, o))
-            instp = u64(self.bin.d, o + 8)
+            width = self._pointer_size()
+            basep = self._pointer_at(data)
+            instp = self._pointer_at(data + width)
+            base_tup = self.type_from_ptr(basep) if basep else None
             io = self.bin.va2off(instp) if instp else None
             if io is None:
                 return None
-            open_args = self._argv_type_tuples(u64(self.bin.d, io), u64(self.bin.d, io + 8))
+            open_args = self._argv_type_tuples(self._pointer_at(instp),
+                                               self._pointer_at(instp + width))
             if open_args is None:
                 return None
             closed = []
