@@ -1,7 +1,7 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import compressed_int, csharp_type_name, i32, read_compressed_uint, u32, u64
 from il2cpp.csharp import FA_LITERAL, FA_STATIC, field_attrs
-from il2cpp.names import sanitize_qualifier
+from il2cpp.names import emit_ident, sanitize_qualifier
 
 _SYNTH_NEXT_VA = [0x70000000]
 
@@ -553,7 +553,7 @@ class _TypesMixin:
     def method_simple_name(self, method_index) -> str:
         m = self.meta.methods[method_index]
         td = self.meta.typedefs[m.declaring] if 0 <= m.declaring < len(self.meta.typedefs) else None
-        return '%s.%s' % (td.name if td else '?', m.name.lstrip('.'))
+        return emit_ident('%s.%s' % (td.name if td else '?', m.name.lstrip('.')))
 
     def generic_method_name(self, spec_index, short=True) -> str:
         """methodSpecs[i] = (methodDefinitionIndex, classIndexIndex, methodIndexIndex).
@@ -584,7 +584,7 @@ class _TypesMixin:
         # unmangled -- the def side is covered by `sanitize()`, only the
         # CALL-TARGET render came through here. Do it before `<margs>` is
         # appended: generic args legitimately contain `<`, `>`, `.` and `,`.
-        name = m.name.lstrip('.').replace('|', '_').replace('@', '_')
+        name = emit_ident(m.name.lstrip('.').replace('|', '_').replace('@', '_'))
         # method instantiation.  MethodSpec stores ZERO-based GenericInst
         # indices and spells "no instantiation" as -1, never as 0: across
         # all 175736 specs the zero-based read matches the declared generic

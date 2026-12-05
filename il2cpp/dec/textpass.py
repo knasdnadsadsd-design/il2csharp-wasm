@@ -494,6 +494,88 @@ class _TextPassMixin:
         return text
 
     @staticmethod
+    def _sanitize_unicode(ln: str) -> str:
+        """Escape non-ASCII identifier characters in code only.
+
+        Obfuscated builds name members with a private Unicode alphabet. Most
+        reference paths spell them through `emit_ident` already, but a couple
+        (delegate method groups, tail-call targets) still render the raw
+        metadata name -- and a name that begins with a combining mark (U+0D3B
+        is category Mn) is not a legal C# identifier at all. Escaping every
+        remaining run here gives one choke point the way `_sanitize_dollar`
+        does, keeps the spelling identical to the declaration, and leaves
+        strings, chars and comments byte-for-byte: an ASCII line returns
+        immediately, so no non-obfuscated fixture can move.
+        """
+        if ln.isascii():
+            return ln
+        out = []
+        n = len(ln)
+        i = 0
+        while i < n:
+            if ln.startswith('//', i):
+                out.append(ln[i:])
+                break
+            if ln.startswith('/*', i):
+                j = ln.find('*/', i + 2)
+                if j < 0:
+                    out.append(ln[i:])
+                    break
+                out.append(ln[i:j + 2])
+                i = j + 2
+                continue
+            if ln.startswith('$@"', i) or ln.startswith('@"', i):
+                j = i + (3 if ln.startswith('$@"', i) else 2)
+                while j < n:
+                    if ln.startswith('""', j):
+                        j += 2
+                        continue
+                    if ln[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                out.append(ln[i:j])
+                i = j
+                continue
+            if ln.startswith('$"', i):
+                j = i + 2
+                while j < n:
+                    if ln[j] == '\\':
+                        j += 2
+                        continue
+                    if ln[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                out.append(ln[i:j])
+                i = j
+                continue
+            c = ln[i]
+            if c in ('"', "'"):
+                j = i + 1
+                while j < n:
+                    if ln[j] == '\\':
+                        j += 2
+                        continue
+                    if ln[j] == c:
+                        j += 1
+                        break
+                    j += 1
+                out.append(ln[i:j])
+                i = j
+                continue
+            if ord(c) > 127:
+                j = i
+                while j < n and ord(ln[j]) > 127:
+                    j += 1
+                out.append(''.join('_u%04x' % ord(ch) for ch in ln[i:j]))
+                i = j
+                continue
+            out.append(c)
+            i += 1
+        return ''.join(out)
+
+    @staticmethod
     def _sanitize_dollar(ln: str) -> str:
         """Replace `$` in code only; C# identifiers cannot carry it.
 
@@ -581,6 +663,7 @@ class _TextPassMixin:
         # `&objN` args -> `ref objN`; files with any of it get wrapped
         # in an unsafe block below (C# permits pointer ops only there)
         raw = [self._sanitize_dollar(ln) for ln in raw]
+        raw = [self._sanitize_unicode(ln) for ln in raw]
         raw = [self._sub_outside_literals(self._DATA_ADDR_RX, r'\1', ln, _mask_line_spans(ln, False)[0]) for ln in raw]
         # `typeof(X) = 0;` (a static-field blob store whose offset 0 has no
         # field name to attach) cannot be an lvalue; keep the fact as a

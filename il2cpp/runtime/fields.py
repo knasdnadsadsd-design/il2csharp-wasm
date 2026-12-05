@@ -10,6 +10,11 @@ def _storage_name(il, fi):
     name = source_field_name(il, fi)
     raw = il.meta.fields[fi].name
     if name != raw and raw.startswith('<') and raw.endswith('>k__BackingField'):
+        # A non-ASCII inner name is already escaped (and still carries the
+        # marker), so wrapping it again would produce
+        # `<<_u..>k__BackingField>k__BackingField`, which no later fold sees.
+        if name.startswith('<') and name.endswith('>k__BackingField'):
+            return name
         return '<' + name + '>k__BackingField'
     return name
 from il2cpp.runtime.meta import meta_lit_repr

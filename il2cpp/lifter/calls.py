@@ -1,5 +1,6 @@
 from il2cpp.prelude import *  # noqa: F401,F403
 from il2cpp.common import csharp_type_name
+from il2cpp.names import emit_ident
 from il2cpp.expr import acc_get, acc_lhs, acc_set
 from il2cpp.expr import Expr, _BARE_TOKEN_RX, _R4_TY, _R8_TY, _REFARG_RX, _USE_BIND_MIN, _byref_arg_render, _is_unresolved_gp, _recv_fold, _recv_shaped
 from il2cpp.runtime.meta import IMM_OPS
@@ -54,7 +55,11 @@ class _CallsMixin:
             nm = m.name.lstrip('.')
             nm = nm.replace('|', '_')
             nm = nm.replace('@', '_')
-            return '%s.%s' % (tpart, nm)
+            # A non-ASCII (obfuscated) name must spell exactly what the
+            # declaration spells, or the call cannot bind -- and when it
+            # starts with U+0D3B it is not even lexable. ASCII keeps today's
+            # bytes.
+            return emit_ident('%s.%s' % (tpart, nm))
         if kind == 'generic':
             return self.il.generic_method_name(payload)
         if kind == 'thunk':
@@ -1759,8 +1764,8 @@ class _CallsMixin:
                 return None
             t2 = td
             ns2 = (t2.namespace + '.') if t2.namespace else ''
-            name = '%s%s.%s' % (ns2, t2.name,
-                                method.name.lstrip('.').replace('|', '_').replace('@', '_'))
+            name = emit_ident('%s%s.%s' % (ns2, t2.name,
+                                method.name.lstrip('.').replace('|', '_').replace('@', '_')))
             return mi, (class_args or None), name, rty
         except Exception:
             return None
@@ -2862,8 +2867,8 @@ class _CallsMixin:
                 m2 = self.meta.methods[info[1]]
                 t2 = self.meta.typedefs[m2.declaring]
                 ns2 = (t2.namespace + '.') if t2.namespace else ''
-                name = '%s%s.%s' % (ns2, t2.name,
-                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_'))
+                name = emit_ident('%s%s.%s' % (ns2, t2.name,
+                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_')))
             else:
                 info = self._shared_object_receiver_target(cands, recv)
                 if info is None:
@@ -3115,8 +3120,8 @@ class _CallsMixin:
                 m2 = self.meta.methods[vm]
                 t2 = self.meta.typedefs[m2.declaring]
                 ns2 = (t2.namespace + '.') if t2.namespace else ''
-                name = '%s%s.%s' % (ns2, t2.name,
-                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_'))
+                name = emit_ident('%s%s.%s' % (ns2, t2.name,
+                                     m2.name.lstrip('.').replace('|', '_').replace('@', '_')))
                 rt_idx = m2.return_type
                 rty = self.il.types[rt_idx] if 0 <= rt_idx < len(self.il.types) else None
                 # fix 129b: a slot declared on the receiver's own generic
@@ -3146,8 +3151,8 @@ class _CallsMixin:
                 mi = None
             else:
                 ns2 = (t2.namespace + '.') if t2.namespace else ''
-                name = '%s%s.%s' % (ns2, t2.name,
-                                    m2.name.lstrip('.').replace('|', '_').replace('@', '_'))
+                name = emit_ident('%s%s.%s' % (ns2, t2.name,
+                                    m2.name.lstrip('.').replace('|', '_').replace('@', '_')))
                 rt_idx = m2.return_type
                 rty = self.il.types[rt_idx] \
                     if 0 <= rt_idx < len(self.il.types) else None
@@ -3512,6 +3517,9 @@ class _CallsMixin:
             # instance join below adds its own
             mdot = (mname[1:] if mname.startswith('.') else mname)
             mdot = mdot.replace('|', '_').replace('@', '_')
+            # an obfuscated member must render the spelling its
+            # declaration uses (ASCII is returned unchanged)
+            mdot = emit_ident(mdot)
             # explicit interface implementations carry dotted accessor names
             # (IFace.get_X); the accessor checks read the last segment
             mbase = mname.rpartition('.')[2] if '.' in mname else mname

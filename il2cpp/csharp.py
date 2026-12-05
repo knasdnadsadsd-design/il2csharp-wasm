@@ -1,5 +1,5 @@
 from il2cpp.prelude import *  # noqa: F401,F403
-from il2cpp.names import safe_ident, sanitize
+from il2cpp.names import emit_ident, safe_ident, sanitize
 
 MEMBER_VIS = {0: '', 1: 'private ', 2: 'private protected ', 3: 'internal ',
               4: 'protected ', 5: 'protected internal ', 6: 'public ',
@@ -75,7 +75,7 @@ def source_field_name(il, fi):
                 occupied.add(name)
                 names[i] = name
         il._source_field_names = names
-    return names.get(fi, il.meta.fields[fi].name)
+    return names.get(fi, emit_ident(il.meta.fields[fi].name))
 
 
 def declares_member_name(il, td, name):

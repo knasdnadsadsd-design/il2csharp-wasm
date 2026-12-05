@@ -1,13 +1,52 @@
 from il2cpp.prelude import *  # noqa: F401,F403
+from functools import lru_cache
 
+_NONASCII_RX = re.compile(r'[^\x00-\x7f]+')
+
+
+def _escape_unicode(m):
+    """One non-ASCII codepoint -> `_uXXXX`.
+
+    Obfuscated builds rename members to words drawn from a private Unicode
+    alphabet (Phasmophobia 2026: 157,834 names over 32 Malayalam codepoints,
+    nine characters each). Mapping every such character to one `_` collapsed
+    whole types onto the same `_________` identifier -- 99,397 method
+    declarations were left with no identity of their own and 98,403 of them
+    collided inside their declaring type. Escaping keeps every name distinct,
+    legal (it always starts with `_`), idempotent, and a pure function of the
+    codepoint, so output stays deterministic.
+    """
+    return ''.join('_u%04x' % ord(ch) for ch in m.group(0))
+
+
+@lru_cache(maxsize=131072)
 def sanitize(n: str) -> str:
     if not n:
         return '_'
     n = n.replace('`', '_').replace('-', '_')
+    if not n.isascii():
+        n = _NONASCII_RX.sub(_escape_unicode, n)
     n = re.sub(r'[^A-Za-z0-9_.<>-]', '_', n)
     if re.match(r'^\d', n):
         return '_' + n
     return n
+
+
+def emit_ident(n: str) -> str:
+    """Spelling for a metadata name at a REFERENCE site.
+
+    Every declaration is already spelled through `safe_ident(sanitize(...))`,
+    but the call, field and type reference paths printed the raw metadata
+    name, so an obfuscated member was declared `_________` and called by its
+    raw name -- an identifier C# cannot even lex when it starts with a
+    combining mark (U+0D3B is category Mn). ASCII names are returned
+    unchanged on purpose: every non-obfuscated fixture keeps its exact bytes,
+    and the exotic-ASCII spellings stay wherever the existing passes put
+    them.
+    """
+    if n.isascii():
+        return n
+    return safe_ident(sanitize(n))
 
 
 CSHARP_KEYWORDS = frozenset("""abstract as async await base bool break byte case catch char checked class
