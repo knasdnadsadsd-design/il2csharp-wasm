@@ -1,5 +1,75 @@
 # il2csharp — TODO (open work and historical triage)
 
+## Obfuscated-name frontend: Phasmophobia 2026 (2026-12-05)
+
+Second real-world fixture, and the first non-ASCII one: Unity 6000.0.71f1,
+metadata **v31**, 21,532 types / 284,524 methods / 153 images, x64 PE, local
+install (never tracked). It is **obfuscated, not encrypted**: header and
+tables parse stock, 25,784/26,059 string literals are printable ASCII, and
+268,507/284,524 methods carry registered native code. The obfuscator renamed
+**157,834** names onto a 32-symbol alphabet (`U+0D1C`..`U+0D3B`, Malayalam
+JA..TTTA plus a combining mark), nine characters each. Type names survived
+(only 54 renamed); Assembly-CSharp members did not (100,120 of 110,799).
+
+Before the fix, declarations and references disagreed: `sanitize()` mapped
+every codepoint to one `_`, so **99,397** method declarations collapsed onto
+underscore-only names and **98,403** collided inside their own type, while
+call/field/type reference paths printed the raw name — unlexable whenever it
+began with U+0D3B (category Mn). On the full Assembly-CSharp image that was
+439/1,402 files unparseable and 24,799 tree-sitter ERROR nodes.
+
+Fixed in six seams, all ASCII-preserving by construction
+(`if not n.isascii()` / `n.isascii()` early returns), so every non-obfuscated
+fixture keeps its exact bytes:
+
+- `il2cpp/names.py` — `sanitize()` escapes a non-ASCII codepoint to `_uXXXX`
+  (injective, legal, idempotent, memoised); new `emit_ident()` returns an
+  ASCII name unchanged and otherwise the declaration's own
+  `safe_ident(sanitize(...))` spelling.
+- `il2cpp/lifter/calls.py` — `_info_name`, the four inline `Owner.Method`
+  builders, and the receiver-tracked `mdot` all route through `emit_ident`.
+- `il2cpp/csharp.py` `source_field_name`, `il2cpp/runtime/types.py`
+  (`method_simple_name`, `generic_method_name`), `runtime/fields.py`
+  `_storage_name` (no double `<...>k__BackingField` wrap).
+- `il2cpp/dec/sugar.py` `_BK_RX` admits an obfuscated property name (its
+  ASCII alternative is byte-for-byte the old pattern) and folds to the
+  escaped spelling.
+- `il2cpp/dec/textpass.py` — new literal- and comment-aware
+  `_sanitize_unicode` at the render boundary, beside `_sanitize_dollar`; it
+  catches the remaining render paths (delegate method groups, tail-call
+  targets) without a per-site chase.
+
+`il2cpp/cli.py` also lets the chunked pool slice a **single** image (the
+guard predated it), so `--only Assembly-CSharp.dll --workers 6` runs six
+processes instead of one. Proven byte-identical to serial: 88/88 files,
+0 differing sha256 (MeshCombineStudio, 5,126 bodies); `tests/`
+`test_a_single_image_uses_the_chunked_pool` now pins the new contract.
+
+Evidence (full `Assembly-CSharp.dll`, 109,647 bodies, 0 failed / 0
+fallbacks / 0 type-emit failures, 8m46s at 6 workers vs 23m18s serial):
+
+- brace 0 unbalanced; **tree-sitter parse 0 bad / 0 ERROR / 0 MISSING**
+  (was 439 files / 24,799 ERROR).
+- underscore-only declarations 99,397 -> **0**; same-name+signature
+  duplicates 98,403 -> **0**.
+- Roslyn: **syntax 0**; binding 260,654, dominated by the absent reference
+  closure (CS0518 206,070 / CS0246 44,191 / CS0234 6,985). Real signals:
+  CS0103 253 (nearly all missing BCL/Steamworks types, e.g.
+  `CallingConvention`), CS0118 8 (`Settings` namespace vs type),
+  CS0111 6 in `Type_209.cs` — two indexers with one parameter list
+  (`private object this[int]` and a public one), which C# cannot express at
+  all. That metadata shape is the open follow-up here.
+- Output grows 1.34x on escaped names, now that they are 45 characters.
+
+Decline-by-default is intact: every change keys on `isascii()`, so the
+Shift At Midnight goldens and the `--demo` tree are byte-identical (the
+local `testgame/` fixture is absent in this checkout, so that is a
+structural argument plus the 2,439-test portable suite, not a golden run).
+Knowledge recovered: the obfuscator cannot be reversed from this binary;
+only alignment against an unobfuscated build of a nearby version
+(type names survive, MethodDef rows are ordered) could restore real member
+names.
+
 ## No-game validation
 
 `python il2csharp.py --demo --strict` reads an original synthetic Win64/v31

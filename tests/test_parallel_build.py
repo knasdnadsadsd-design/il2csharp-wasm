@@ -58,9 +58,13 @@ def test_explicit_worker_count_is_kept():
     assert _worker_count(_args(workers=8), _images(88)) == (8, None)
 
 
-def test_a_single_image_stays_serial():
-    # one image cannot be parallel, and must not pay for a pool
-    assert _worker_count(_args(workers=8), _images(1)) == (1, None)
+def test_a_single_image_uses_the_chunked_pool():
+    # The chunked pool slices ONE image's file plan, so a single-image
+    # filter (the 100k-body `--only Assembly-CSharp.dll` case) is
+    # parallel now; a pool is still declined when it cannot help.
+    assert _worker_count(_args(workers=8), _images(1)) == (8, None)
+    assert _worker_count(_args(workers=8), _images(2)) == (8, None)
+    assert _worker_count(_args(workers=1), _images(1)) == (1, None)
 
 
 def test_max_methods_forces_serial_and_says_why():

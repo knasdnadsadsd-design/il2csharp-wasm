@@ -163,8 +163,10 @@ def _worker_count(args, images):
     if args.workers < 0:
         return 0, '--workers must be >= 0'
     workers = args.workers if args.workers else _auto_workers()
-    if len(images) < 2 or workers < 2:
+    if workers < 2:
         return 1, None
+    # A single-image filter used to force a serial build; the chunked
+    # pool slices one image's plan, which is exactly the 100k-body case.
     if args.max_methods is not None:
         # the cap is a whole-build brake; a per-worker cap would lift up
         # to N times the bodies that were asked for
